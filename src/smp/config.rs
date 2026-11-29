@@ -15,6 +15,10 @@ pub struct SmpConfig {
     #[serde(default)]
     pub portal_origin: Option<String>,
     pub auto_login: bool,
+    /// 账号的保存名称（备注名）。只用于界面展示和帮助记忆，不参与登录，
+    /// 也不影响凭据条目，键是真实账号名。
+    #[serde(default)]
+    pub display_names: HashMap<String, String>,
     /// 内存刷新时间间隔
     pub memory_refresh_interval_ms: u64,
     /// 网络状态刷新时间间隔
@@ -30,6 +34,7 @@ impl Default for SmpConfig {
             online_fields: None,
             portal_origin: None,
             auto_login: true,
+            display_names: HashMap::new(),
             memory_refresh_interval_ms: 500,
             network_refresh_interval_ms: 5000,
         }

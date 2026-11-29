@@ -14,7 +14,7 @@ impl SettingsPage {
     pub fn new(auto_login_enabled: bool) -> Self {
         Self {
             autostart_enabled: autostart::is_autostart_enabled().unwrap_or(false),
-            auto_login_enabled
+            auto_login_enabled,
         }
     }
     pub fn ui(
