@@ -20,6 +20,7 @@ use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use crate::auto_login_manager::{AutoLoginManager, AutoLoginState, AutoLoginEvent};
 use crate::tray::TrayApp;
 use crate::update_manager::{UpdateManager, UpdateState};
+use crate::single_instance::Instance;
 
 pub struct MyApp {
     /// 托盘
@@ -74,6 +75,8 @@ pub struct MyApp {
     last_update_state: UpdateState,
     /// 重启倒计时
     auto_restart_countdown: Option<Instant>,
+    /// 单实例句柄：持有互斥体，并接收其他进程发来的“激活窗口”通知
+    single_instance: Instance,
 }
 
 impl MyApp {
@@ -82,6 +85,7 @@ impl MyApp {
         fonts: egui::FontDefinitions,
         log_buffer: LogBuffer,
         tray_app: Arc<TrayApp>,
+        single_instance: Instance,
     ) -> Self {
         let app_theme = cc.storage
             .and_then(|s| eframe::get_value(s, "app_theme"))
@@ -135,6 +139,7 @@ impl MyApp {
             update_manager: UpdateManager::new(),
             last_update_state: UpdateState::Idle,
             auto_restart_countdown: None,
+            single_instance,
         }
     }
 
@@ -189,6 +194,15 @@ impl MyApp {
 
 impl eframe::App for MyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 单实例：另一个进程请求把本窗口激活（用户又双击了一次图标）
+        if self.single_instance.take_activation_request() {
+            self.is_window_visible = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
+
         if self.smp_config.auto_login != self.last_auto_login {
             let status = if self.smp_config.auto_login { "开启" } else { "关闭" };
             self.tray_app.auto_login_status_item.set_text(format!("守护状态: {}", status));
