@@ -15,13 +15,13 @@ winres = "0.1.12"
 
 [dependencies]
 directories = "6.0.0"
-eframe = { version = "=0.36.2", features = ["glow", "persistence"] }
+eframe = { version = "=0.36.2", default-features = false, features = ["glow", "persistence", "default_fonts", "links"] }
 html-escape = "0.3.0"
 keyring = "4.2.0"
 mac_address = "1.2.1"
 num-bigint = "0.5.1"
 regex = "1.13.1"
-reqwest = { version = "0.13.5" , features = ["blocking", "form"] }
+reqwest = { version = "0.13.5" , features = ["blocking", "form", "cookies"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sysinfo = "0.40.1"
 toml = "1.2.1"
@@ -32,6 +32,6 @@ url = "2.5.8"
 shipup = "0.5.1"
 open = "5.4.5"
 tray-icon = "0.26.1"
-image = "0.25.10"
+image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
 auto-launch = "0.6.0"
 fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["wgpu"] }

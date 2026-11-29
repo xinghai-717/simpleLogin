@@ -1,11 +1,10 @@
 use eframe::egui;
 use reqwest::blocking::Client;
-use simple_login::smp::{AuthStatus, do_status, do_login, do_logout, LoginResult, LogoutResult, LoginParams, SmpConfig, get_intercept_url};
+use simple_login::smp::{AuthStatus, do_status, do_login, do_logout, LoginResult, LogoutResult, LoginParams, SmpConfig, get_intercept_url, DEFAULT_PORTAL};
 use tracing::{info, error, warn};
 use crate::widgets::{ToastLevel, ToastManager};
 use crate::smp::save_config;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use reqwest::Error;
 use crate::auto_login_manager::AutoLoginState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,18 +22,21 @@ enum NetOpResult {
 
 pub struct HomePage {
     pub status: Option<AuthStatus>,
+    pub report_error: bool,
     selected_op: NetworkOperation,
     pub is_processing: bool,
     result_rx: Option<Receiver<NetOpResult>>,
-    get_intercept_url_result_rx: Option<Receiver<Result<Option<String>, Error>>>,
+    get_intercept_url_result_rx: Option<Receiver<Result<Option<String>, String>>>,
     pub intercept_url: String,
 }
 
+
 impl HomePage {
-    pub fn new(client: &Client) -> Self {
-        let status = do_status(client);
+    pub fn new(portal_origin: Option<String>) -> Self {
+        let status = do_status(portal_origin.as_deref());
         Self {
             status: Some(status),
+            report_error: false,
             selected_op: NetworkOperation::default(),
             is_processing: false,
             result_rx: None,
@@ -59,10 +61,16 @@ impl HomePage {
             Some(AuthStatus::Offline { .. }) => "离线",
             Some(AuthStatus::Failed(e)) => {
                 ui.label(format!("状态获取失败: {}", e));
+                if !self.report_error {
+                    self.report_error = true;
+                    error!("状态获取失败: {:?}", e)
+                }
                 return;
             },
             None => "检测中/未知",
         };
+
+        self.report_error = false;
         ui.label(format!("当前状态: {}", status_str));
 
         ui.separator();
@@ -128,6 +136,7 @@ impl HomePage {
                     username: username.to_string(),
                     password: password.to_string(),
                     secret_format: smp_config.secret_format.clone(),
+                    portal_origin: smp_config.portal_origin.clone(),
                 };
 
                 // 克隆配置 (do_logout 需要)
@@ -151,9 +160,8 @@ impl HomePage {
                 info!("开始尝试网络操作...");
                 let (tx, rx) = channel();
                 self.get_intercept_url_result_rx = Some(rx);
-                let client_clone = client.clone();
                 std::thread::spawn(move || {
-                    let result = get_intercept_url(&client_clone);
+                    let result = get_intercept_url();
                     let _ = tx.send(result);
                 });
             };
@@ -173,8 +181,9 @@ impl HomePage {
                                     toast_manager.push(ToastLevel::Warning, "您已上线");
                                     self.status = Some(AuthStatus::Online);
                                 }
-                                LoginResult::Success { online_fields, .. } => {
+                                LoginResult::Success { online_fields, portal_origin, .. } => {
                                     smp_config.online_fields = Some(online_fields);
+                                    smp_config.portal_origin = Some(portal_origin);
                                     if save_config(smp_config).is_err() {
                                         toast_manager.push(ToastLevel::Error, "保存登录信息失败");
                                     } else {
@@ -251,8 +260,20 @@ impl HomePage {
                             self.status = Some(AuthStatus::Online);
                         }
                         Err(e) => {
-                            toast_manager.push(ToastLevel::Error, "获取认证链接失败");
                             error!("获取认证链接失败: {}", e);
+                            // 探测不可用时退回门户地址：缓存过的优先，否则用默认门户
+                            let origin = smp_config
+                                .portal_origin
+                                .clone()
+                                .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
+                            toast_manager.push(
+                                ToastLevel::Info,
+                                format!("探测不可用，已打开门户认证页: {origin}"),
+                            );
+                            if let Err(e2) = open::that(&origin) {
+                                error!("无法打开浏览器: {}", e2);
+                                toast_manager.push(ToastLevel::Error, "无法打开默认浏览器");
+                            }
                         }
                     }
                 }

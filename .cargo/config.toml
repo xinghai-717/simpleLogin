@@ -1,0 +1,6 @@
+# 用 rustup 自带的 rust-lld 代替 MSVC link.exe，链接更快。
+# rust-lld.exe 由 rustc 从 sysroot 的 lib/rustlib/<target>/bin 里查找，无需加入 PATH。
+# 若某次升级工具链后链接报错（找不到 rust-lld / 参数不识别），删掉本文件即可回到默认链接器。
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

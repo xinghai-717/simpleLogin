@@ -121,7 +121,7 @@ impl MyApp {
             smp_config: config.clone(),
             toast_manager: ToastManager::new(),
             current_page: Page::default(),
-            home: HomePage::new(&client),
+            home: HomePage::new(config.portal_origin.clone()),
             account: AccountPage::new(&config),
             settings: SettingsPage::new(config.auto_login),
             log: LogPage::default(),
@@ -174,13 +174,13 @@ impl MyApp {
 
         // 如果没有正在跑的检测，就起一个
         if self.status_rx.is_none() {
-            let client = self.client.clone();
+            let origin = self.smp_config.portal_origin.clone();
             let (tx, rx) = std::sync::mpsc::channel();
             self.status_rx = Some(rx);
             self.last_network_refresh = Instant::now();
 
             std::thread::spawn(move || {
-                let status = do_status(&client);
+                let status = do_status(origin.as_deref());
                 let _ = tx.send(status);
             });
         }
@@ -228,8 +228,9 @@ impl eframe::App for MyApp {
 
             for event in events {
                 match event {
-                    AutoLoginEvent::ReconnectSuccess(online_fields) => {
+                    AutoLoginEvent::ReconnectSuccess { online_fields, portal_origin } => {
                         self.smp_config.online_fields = Some(online_fields);
+                        self.smp_config.portal_origin = Some(portal_origin);
                         let _ = save_config(&self.smp_config);
                         self.toast_manager.push(ToastLevel::Success, "重连成功！");
                         self.home.status = Some(AuthStatus::Online);

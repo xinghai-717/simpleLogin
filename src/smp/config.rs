@@ -11,6 +11,9 @@ pub struct SmpConfig {
     pub secret_format: SecretFormat,
     /// 登录成功后保存的在线字段，供 logout 使用
     pub online_fields: Option<HashMap<String, String>>,
+    /// 登录成功后保存的门户根地址（scheme://host:port），供 logout 使用
+    #[serde(default)]
+    pub portal_origin: Option<String>,
     pub auto_login: bool,
     /// 内存刷新时间间隔
     pub memory_refresh_interval_ms: u64,
@@ -25,6 +28,7 @@ impl Default for SmpConfig {
             username: "".to_string(),
             secret_format: Default::default(),
             online_fields: None,
+            portal_origin: None,
             auto_login: true,
             memory_refresh_interval_ms: 500,
             network_refresh_interval_ms: 5000,

@@ -16,7 +16,10 @@ pub enum AutoLoginState {
 
 /// 自动登录管理器抛出给主线程的事件
 pub enum AutoLoginEvent {
-    ReconnectSuccess(std::collections::HashMap<String, String>),
+    ReconnectSuccess {
+        online_fields: std::collections::HashMap<String, String>,
+        portal_origin: String,
+    },
     ReconnectFailed(String),
     RetriesExhausted,
 }
@@ -89,6 +92,7 @@ impl AutoLoginManager {
                         username: username.to_string(),
                         password: password.to_string(),
                         secret_format: config.secret_format.clone(),
+                        portal_origin: config.portal_origin.clone(),
                     };
                     let (tx, rx) = channel();
                     self.result_rx = Some(rx);
@@ -110,9 +114,12 @@ impl AutoLoginManager {
                                 LoginResult::AlreadyOnline => {
                                     self.try_login_attempts = 0;
                                 }
-                                LoginResult::Success { online_fields, .. } => {
+                                LoginResult::Success { online_fields, portal_origin, .. } => {
                                     self.try_login_attempts = 0;
-                                    events.push(AutoLoginEvent::ReconnectSuccess(online_fields));
+                                    events.push(AutoLoginEvent::ReconnectSuccess {
+                                        online_fields,
+                                        portal_origin,
+                                    });
                                 }
                                 LoginResult::Failed { title, visible } => {
                                     self.try_login_attempts += 1;
