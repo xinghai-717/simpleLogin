@@ -36,18 +36,41 @@ impl LogPage {
                 };
 
                 let font_id = FontId::monospace(12.0);
+                // 显式指定行高，把默认的行间空隙压下来（中文字体会把行撑得很高）
+                let line_height = 14.0;
+                // 留出 12px 给右侧滚动条，避免最后一列字被压住
+                let wrap_width = (ui.available_width() - 12.0).max(120.0);
 
                 for line in &logs {
+                    // 缓冲区里的每条日志自带结尾换行，不去掉会多渲染一个空行
+                    let line = line.trim_end_matches(['\n', '\r']);
+                    if line.is_empty() {
+                        continue;
+                    }
+
                     let mut job = egui::text::LayoutJob::default();
-                    ansi_to_layout_job(line, &mut job, &font_id, ui.visuals().text_color());
-                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Extend));
+                    job.wrap = egui::text::TextWrapping {
+                        max_width: wrap_width,
+                        max_rows: usize::MAX,
+                        // 长 URL / 长串没有空格，允许任意位置断行
+                        break_anywhere: true,
+                        overflow_character: None,
+                    };
+                    ansi_to_layout_job(line, &mut job, &font_id, ui.visuals().text_color(), line_height);
+                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap));
                 }
             });
     }
 }
 
 /// 简易 ANSI 转 LayoutJob 解析器
-fn ansi_to_layout_job(text: &str, job: &mut egui::text::LayoutJob, font_id: &FontId, default_color: Color32) {
+fn ansi_to_layout_job(
+    text: &str,
+    job: &mut egui::text::LayoutJob,
+    font_id: &FontId,
+    default_color: Color32,
+    line_height: f32,
+) {
     let mut current_color = default_color;
     let mut current_text = String::new();
     let mut chars = text.chars().peekable();
@@ -59,7 +82,12 @@ fn ansi_to_layout_job(text: &str, job: &mut egui::text::LayoutJob, font_id: &Fon
                 job.append(
                     &current_text,
                     0.0,
-                    TextFormat { font_id: font_id.clone(), color: current_color, ..Default::default() },
+                    TextFormat {
+                        font_id: font_id.clone(),
+                        color: current_color,
+                        line_height: Some(line_height),
+                        ..Default::default()
+                    },
                 );
                 current_text.clear();
             }
@@ -99,7 +127,12 @@ fn ansi_to_layout_job(text: &str, job: &mut egui::text::LayoutJob, font_id: &Fon
         job.append(
             &current_text,
             0.0,
-            TextFormat { font_id: font_id.clone(), color: current_color, ..Default::default() },
+            TextFormat {
+                font_id: font_id.clone(),
+                color: current_color,
+                line_height: Some(line_height),
+                ..Default::default()
+            },
         );
     }
 }

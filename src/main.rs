@@ -46,6 +46,12 @@ fn main() {
     fonts.families
         .get_mut(&egui::FontFamily::Proportional).unwrap()
         .insert(0, "Noto Sans SC".to_string());
+    // 等宽字体家族里没有中文字形，日志页用 monospace 会把中文画成空白。
+    // 把中文字体追加到末尾兜底：ASCII 仍走等宽字体，中文回落到 Noto Sans SC。
+    fonts.families
+        .entry(egui::FontFamily::Monospace)
+        .or_default()
+        .push("Noto Sans SC".to_string());
 
     let tray_app = Arc::new(
         tray::TrayApp::new().expect("无法创建系统托盘")

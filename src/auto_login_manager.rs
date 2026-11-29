@@ -29,6 +29,8 @@ pub struct AutoLoginManager {
     last_auto_login_attempt: Instant,
     try_login_attempts: u32,
     result_rx: Option<Receiver<LoginResult>>,
+    /// 本轮连续失败是否已经提醒过，避免同一个失败周期反复弹提示
+    exhausted_reported: bool,
 }
 
 impl AutoLoginManager {
@@ -38,6 +40,7 @@ impl AutoLoginManager {
             last_auto_login_attempt: Instant::now(),
             try_login_attempts: 0,
             result_rx: None,
+            exhausted_reported: false,
         }
     }
 
@@ -47,6 +50,7 @@ impl AutoLoginManager {
         self.try_login_attempts = 0;
         self.last_auto_login_attempt = Instant::now();
         self.result_rx = None;
+        self.exhausted_reported = false;
     }
 
     pub fn tick(
@@ -69,7 +73,15 @@ impl AutoLoginManager {
                 self.state = AutoLoginState::Idle;
             }
             self.try_login_attempts = 0;
+            self.exhausted_reported = false;
             // 刷新计时器，防止刚掉线时因为计时器太旧而立刻发起请求
+            self.last_auto_login_attempt = Instant::now();
+            return events;
+        }
+
+        // 没有账号密码就不可能登录成功。首次启动还没填账号时直接跳过，
+        // 否则会拿空账号去撞门户，每次重试都在界面上弹一次报错。
+        if username.trim().is_empty() || password.trim().is_empty() {
             self.last_auto_login_attempt = Instant::now();
             return events;
         }
@@ -80,7 +92,11 @@ impl AutoLoginManager {
                 if self.last_auto_login_attempt.elapsed().as_secs() >= 3 {
                     if self.try_login_attempts >= 5 {
                         self.state = AutoLoginState::Suspended;
-                        events.push(AutoLoginEvent::RetriesExhausted);
+                        // 同一个失败周期只提醒一次
+                        if !self.exhausted_reported {
+                            self.exhausted_reported = true;
+                            events.push(AutoLoginEvent::RetriesExhausted);
+                        }
                         return events;
                     }
 
@@ -113,9 +129,11 @@ impl AutoLoginManager {
                             match result {
                                 LoginResult::AlreadyOnline => {
                                     self.try_login_attempts = 0;
+                                    self.exhausted_reported = false;
                                 }
                                 LoginResult::Success { online_fields, portal_origin, .. } => {
                                     self.try_login_attempts = 0;
+                                    self.exhausted_reported = false;
                                     events.push(AutoLoginEvent::ReconnectSuccess {
                                         online_fields,
                                         portal_origin,
@@ -139,7 +157,11 @@ impl AutoLoginManager {
                             // 请求结束后，如果失败次数达到 5 次，立刻挂起
                             if self.try_login_attempts >= 5 {
                                 self.state = AutoLoginState::Suspended;
-                                events.push(AutoLoginEvent::RetriesExhausted);
+                                // 同一个失败周期只提醒一次
+                                if !self.exhausted_reported {
+                                    self.exhausted_reported = true;
+                                    events.push(AutoLoginEvent::RetriesExhausted);
+                                }
                             }
                         }
                         Err(TryRecvError::Empty) => {}

@@ -231,7 +231,9 @@ impl eframe::App for MyApp {
             self.auto_login_manager.resume();
         }
 
-        if !self.home.is_processing && self.smp_config.auto_login{
+        // 没有账号密码时不做自动登录：首次启动还没填账号，拿空账号去撞门户只会刷一串报错
+        let has_account = !self.account.username.trim().is_empty() && !self.account.password.trim().is_empty();
+        if has_account && !self.home.is_processing && self.smp_config.auto_login{
             let events = self.auto_login_manager.tick(
                 &self.client,
                 &self.smp_config,
@@ -260,8 +262,8 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 启动时自动检查
-        if !self.has_checked_update_on_startup {
+        // 启动时自动检查更新：离线时先不做，等状态变成在线后再补这一次
+        if !self.has_checked_update_on_startup && is_online {
             self.has_checked_update_on_startup = true;
             self.update_manager.start_check(true);
         }
@@ -283,7 +285,16 @@ impl eframe::App for MyApp {
                     }
                 }
                 UpdateState::Error(e) => {
-                    self.toast_manager.push(ToastLevel::Error, format!("更新失败: {}", e));
+                    // 网络本来就不通时更新检查必然失败，只记日志，别在右下角弹报错
+                    let network_down = matches!(
+                        self.home.status,
+                        Some(AuthStatus::Offline { .. }) | Some(AuthStatus::Failed(_))
+                    );
+                    if network_down {
+                        tracing::warn!("更新检查失败（当前离线）: {}", e);
+                    } else {
+                        self.toast_manager.push(ToastLevel::Error, format!("更新失败: {}", e));
+                    }
                 }
                 _ => {}
             }
