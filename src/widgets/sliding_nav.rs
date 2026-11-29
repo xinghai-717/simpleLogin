@@ -36,7 +36,7 @@ pub fn sliding_nav<T>(
         return;
     };
 
-    let anim_id = ui.scope_id().with(id_salt);
+    let anim_id = ui.id().with(id_salt);
 
     // 3) 如果发生了点击，计算距离并更新动画时长
     if let Some(new_idx) = clicked_idx {

@@ -107,7 +107,7 @@ impl ToastManager {
             let toast_height = 48.0;
             let target_y_offset = -margin - (toast_height + spacing) * i as f32;
             let current_y_offset = ctx.animate_value_with_time(
-                Id::unique(("toast_y", toast.id)),
+                Id::new(("toast_y", toast.id)),
                 target_y_offset,
                 0.2,
             );
@@ -122,10 +122,10 @@ impl ToastManager {
             };
 
             let level_color = toast.level.color();
-            let area_id = Id::unique(("toast_area", toast.id));
+            let area_id = Id::new(("toast_area", toast.id));
 
             // 精确测量文本宽度
-            let painter = ctx.layer_painter(egui::LayerId::new(Order::Background, Id::unique("toast_measure")));
+            let painter = ctx.layer_painter(egui::LayerId::new(Order::Background, Id::new("toast_measure")));
             let galley = painter.layout_no_wrap(
                 toast.message.clone(),
                 egui::FontId::proportional(13.0),

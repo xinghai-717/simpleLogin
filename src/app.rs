@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::glow::Context;
@@ -22,7 +23,7 @@ use crate::update_manager::{UpdateManager, UpdateState};
 
 pub struct MyApp {
     /// 托盘
-    tray_app: TrayApp,
+    tray_app: Arc<TrayApp>,
     /// 窗口是否可见
     is_window_visible: bool,
     /// 是否正在退出
@@ -80,7 +81,7 @@ impl MyApp {
         cc: &eframe::CreationContext,
         fonts: egui::FontDefinitions,
         log_buffer: LogBuffer,
-        tray_app: TrayApp,
+        tray_app: Arc<TrayApp>,
     ) -> Self {
         let app_theme = cc.storage
             .and_then(|s| eframe::get_value(s, "app_theme"))

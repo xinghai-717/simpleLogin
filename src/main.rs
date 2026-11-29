@@ -28,16 +28,7 @@ fn load_icon() -> egui::IconData {
     }
 }
 
-fn main() -> eframe::Result {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(Arc::new(load_icon()))
-            .with_inner_size([545.0, 355.0])
-            .with_maximize_button(false)
-            .with_visible(false),
-        renderer: eframe::Renderer::Glow,
-        ..Default::default()
-    };
+fn main() {
     let mut fonts = egui::FontDefinitions::default();
     let log_buffer = Arc::new(Mutex::new(VecDeque::new()));
     let _guard = logger::init_logging(log_buffer.clone());
@@ -49,11 +40,29 @@ fn main() -> eframe::Result {
         .get_mut(&egui::FontFamily::Proportional).unwrap()
         .insert(0, "Noto Sans SC".to_string());
 
-    let tray_app = tray::TrayApp::new().expect("无法创建系统托盘");
+    let tray_app = Arc::new(
+        tray::TrayApp::new().expect("无法创建系统托盘")
+    );
 
-    eframe::run_native(
-        "SimpleLogin",
-        options,
-        Box::new(|cc| Ok(Box::new(MyApp::new(cc, fonts, log_buffer, tray_app))))
-    )
+    fastframe_graphics::Graphics::new("SimpleLogin")
+        .run_native(
+            || eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default()
+                    .with_icon(Arc::new(load_icon()))
+                    .with_inner_size([545.0, 355.0])
+                    .with_maximize_button(false)
+                    .with_visible(false),
+                renderer: eframe::Renderer::Glow,
+                ..Default::default()
+            },
+            move || {
+                let fonts = fonts.clone();
+                let log_buffer = log_buffer.clone();
+                let tray_app = Arc::clone(&tray_app);
+                Box::new(move |cc| {
+                    Ok(Box::new(MyApp::new(cc, fonts, log_buffer, tray_app)))
+                })
+            }
+        )
+        .expect("无法启动 GUI");
 }
