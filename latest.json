@@ -1,14 +1,15 @@
 {
-  "version": "1.9.9",
+  "version": "2.0.0",
   "force_update": false,
-  "pub_date": "2026-11-13T13:02:09Z",
+  "pub_date": "2026-11-29T10:59:52Z",
+  "notes": "SimpleLogin 2.0.0",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "W8cu2xYCKq7tuAZHaU8DUa0IlrnCDNpOvG4Va3p3wrmsQ2pHPFdM1WLkFsgRAC6c3fDVAt3GMRn6dwtOG7OIDQ==",
-      "checksum": "sha256:6a5474b2159e13f2b97cb5f6471c8eca282a4888e1a825df7b6d655b8a401f32",
+      "signature": "p3Un6k4utNPENBqrk2R+fYn+s3A3xN8D2pxcFuZRhvj2cj+SJLkQfalpf5OZJ6eTtaebT8Kgf1IeD/IpRsoODw==",
+      "checksum": "sha256:b41e0408abfe09e99071adc98537d6d50aa40e84e059ddc2bb9c9d17ba270228",
       "package_type": "binary",
-      "size": 42010112
+      "size": 35523584
     }
   }
 }
