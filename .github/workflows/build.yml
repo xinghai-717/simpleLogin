@@ -1,0 +1,59 @@
+name: Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows-build:
+    name: Windows x86_64-pc-windows-msvc
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+
+      - name: 缓存 cargo 与 target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-msvc
+
+      - name: 显示工具链信息
+        run: |
+          rustc -vV
+          cargo -V
+
+      - name: 编译 release
+        run: cargo build --release --bin simple_login --locked
+
+      - name: 整理产物并计算校验值
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item -LiteralPath "target\release\simple_login.exe" -Destination "dist\simplelogin.exe" -Force
+          $hash = (Get-FileHash -LiteralPath "dist\simplelogin.exe" -Algorithm SHA256).Hash.ToLower()
+          $size = (Get-Item "dist\simplelogin.exe").Length
+          Set-Content -LiteralPath "dist\SHA256.txt" -Value ("sha256:" + $hash + "  simplelogin.exe  size=" + $size) -Encoding utf8
+          Get-Content "dist\SHA256.txt"
+          "版本: " + (Select-String -Path "Cargo.toml" -Pattern '^version = ').Line
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: simplelogin-windows-x64
+          path: |
+            dist/simplelogin.exe
+            dist/SHA256.txt
+          if-no-files-found: error
+          retention-days: 14
