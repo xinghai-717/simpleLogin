@@ -48,7 +48,7 @@ if errorlevel 1 goto :build_failed
 
 echo [3/5] sign and write manifest
 if not exist dist mkdir dist
-"%SHIPUP%" release --version "%VERSION%" --target x86_64-pc-windows-msvc --package "target\release\simple_login.exe" --url "https://simplelogin.wrh6.qzz.io/simplelogin.exe" --package-type binary --key "keys\ed25519.key" --notes "SimpleLogin %VERSION%" --manifest "dist\last.json"
+powershell -NoProfile -ExecutionPolicy Bypass -File "tools\sign-release.ps1" -Version "%VERSION%" -Package "target\release\simple_login.exe" -Url "https://simplelogin.wrh6.qzz.io/simplelogin.exe" -Manifest "dist\last.json" -NotesFile "tools\release-notes\%VERSION%.md" -Shipup "%SHIPUP%"
 if errorlevel 1 goto :sign_failed
 
 echo [4/5] arrange publish files

@@ -25,7 +25,7 @@ impl Write for MemoryWriter {
     }
 }
 
-pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::WorkerGuard{
+pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::WorkerGuard {
     let log_dir = BaseDirs::new().unwrap().data_dir().join("SimpleLogin").join("logs");
 
     std::fs::create_dir_all(&log_dir).unwrap();
@@ -36,9 +36,18 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
     // 设置终端输出
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
-    let filter = EnvFilter::from_default_env()
-        .add_directive(tracing::Level::INFO.into())
-        .add_directive("simple_login=debug".parse().unwrap());
+    // 日志级别：DEBUG 构建写 debug 及以上，RELEASE 构建只写 INFO 及以上。
+    // 发布版要临时抓细节（比如排查登录失败），启动前设 SIMPLELOGIN_DEBUG_LOG=1 即可。
+    let filter = if cfg!(debug_assertions) {
+        EnvFilter::from_default_env()
+            .add_directive(tracing::Level::INFO.into())
+            .add_directive("simple_login=debug".parse().unwrap())
+    } else if debug_log_requested() {
+        EnvFilter::new("info,simple_login=debug")
+    } else {
+        // 固定 info：release 下不读 RUST_LOG，避免用户机器上残留的环境变量又打开 debug
+        EnvFilter::new("info")
+    };
 
     let memory_writer = MemoryWriter(log_buffer);
 
@@ -52,4 +61,14 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
     tracing::info!("日志系统就绪");
 
     guard
+}
+
+/// 发布版是否被显式要求输出 debug 日志（SIMPLELOGIN_DEBUG_LOG=1/true）
+fn debug_log_requested() -> bool {
+    std::env::var("SIMPLELOGIN_DEBUG_LOG")
+        .map(|v| {
+            let v = v.trim();
+            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false)
 }
