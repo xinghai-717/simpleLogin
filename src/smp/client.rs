@@ -917,6 +917,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
 fn failure_reason(title: &str, visible: &str) -> String {
     const KEYWORDS: &[&str] = &[
         "验证码错误", "验证码", "密码错误", "用户名不存在", "已欠费", "被锁定", "失败", "错误",
+        "出错", "非法", "超时", "已过期", "会话",
     ];
 
     let chars: Vec<char> = visible.chars().collect();
@@ -930,17 +931,29 @@ fn failure_reason(title: &str, visible: &str) -> String {
             let snippet: String = chars[start..end].iter().collect();
             let snippet = snippet.trim();
             if !snippet.is_empty() {
-                return snippet.to_string();
+                return with_hint(snippet);
             }
         }
     }
 
-    let title = title.trim();
-    if !title.is_empty() {
-        return title.to_string();
+    // 没有关键词命中时，正文本身比特有标题有用得多：
+    // 以前这里先返回 <title>，于是整页只有 <title>RG-SMP 安全管理平台</title> 时，
+    // 提示框就只剩“RG-SMP 安全管理平台”，完全看不出发生了什么。
+    let fallback: String = chars.iter().take(60).collect();
+    let fallback = fallback.trim();
+    if !fallback.is_empty() {
+        return with_hint(fallback);
     }
 
-    chars.iter().take(60).collect()
+    title.trim().to_string()
+}
+
+/// 给几种门户通用异常页补一句人话，避免用户只能看到“访问出错!”
+fn with_hint(snippet: &str) -> String {
+    if snippet.contains("访问出错") {
+        return format!("{snippet}（门户异常页：多为账号或会话参数与门户不匹配，先确认账号是否正确）");
+    }
+    snippet.to_string()
 }
 
 /// 提交一次认证请求：POST 到门户的 commonauth，返回状态码与已解码的正文

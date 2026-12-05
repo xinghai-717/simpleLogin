@@ -176,6 +176,23 @@ impl HomePage {
                     return;
                 }
 
+                // 2.1 和历史登录成功的账号对一下：门户对错账号只会回一张“访问出错!”，
+                // 看不出是账号写错了，这里先提醒一句
+                if self.selected_op == NetworkOperation::Online {
+                    if let Some(fields) = &smp_config.online_fields {
+                        if let Some(ok_user) = fields.get("userId").filter(|u| !u.is_empty()) {
+                            if ok_user != username {
+                                toast_manager.push(
+                                    ToastLevel::Warning,
+                                    format!(
+                                        "当前账号 {username} 与上次登录成功的 {ok_user} 不一致，确认没填错？"
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
+
                 info!("开始尝试网络操作...");
                 self.is_processing = true;
                 let (tx, rx) = channel();
