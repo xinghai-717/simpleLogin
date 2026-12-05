@@ -56,10 +56,6 @@ impl AboutPage {
         };
 
         ui.horizontal(|ui| {
-            ui.add(egui::Label::new("作者:").selectable(false));
-            ui.hyperlink_to("星海", "https://github.com/xinghai-717");
-        });
-        ui.horizontal(|ui| {
             ui.add(egui::Label::new("源代码仓库:").selectable(false));
             ui.hyperlink_to("Github", "https://github.com/xinghai-717/simpleLogin");
         });
