@@ -152,6 +152,13 @@ impl AutoLoginManager {
                                     self.try_login_attempts += 1;
                                     events.push(AutoLoginEvent::ReconnectFailed("模数丢失".to_string()));
                                 }
+                                LoginResult::CaptchaRequired { message } => {
+                                    // 验证码只能人来填，重试多少次都没用，直接挂起等手动登录
+                                    self.try_login_attempts = 5;
+                                    self.state = AutoLoginState::Suspended;
+                                    self.exhausted_reported = true;
+                                    events.push(AutoLoginEvent::ReconnectFailed(message));
+                                }
                             }
 
                             // 请求结束后，如果失败次数达到 5 次，立刻挂起

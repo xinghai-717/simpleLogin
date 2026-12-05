@@ -15,6 +15,7 @@ winres = "0.1.12"
 
 [dependencies]
 directories = "6.0.0"
+encoding_rs = "0.8.44"
 eframe = { version = "=0.36.2", default-features = false, features = ["glow", "persistence", "default_fonts", "links"] }
 html-escape = "0.3.0"
 keyring = "4.2.0"
@@ -32,6 +33,6 @@ url = "2.5.8"
 shipup = "0.5.1"
 open = "5.4.5"
 tray-icon = "0.26.1"
-image = { version = "0.25.10", default-features = false, features = ["png", "ico"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg", "bmp", "gif"] }
 auto-launch = "0.6.0"
 fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["wgpu"] }

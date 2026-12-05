@@ -6,7 +6,8 @@ mod config;
 mod credential;
 
 pub use client::{
-    make_client, get_intercept_url, do_status, do_login, do_logout, AuthStatus, StatusKey, LoginParams, LoginResult, LogoutResult, DEFAULT_PORTAL
+    make_client, get_intercept_url, do_status, do_login, do_logout, AuthStatus, StatusKey, LoginParams, LoginResult, LogoutResult, DEFAULT_PORTAL,
+    prepare_login, submit_login, fetch_captcha, LoginPrepared,
 };
 
 pub use config::{

@@ -160,6 +160,7 @@ impl MyApp {
         // 轮询是否拿到了结果
         if let Some(rx) = &self.status_rx {
             if let Ok(new_status) = rx.try_recv() {
+                tracing::debug!("网络状态刷新: {new_status:?}");
                 self.home.status = Some(new_status);
                 self.status_rx = None;
             } else {
@@ -444,7 +445,7 @@ impl eframe::App for MyApp {
                     .build();
 
                 if let Ok(client) = short_client {
-                    let _ = do_logout(&client, &config_clone);
+                    let _ = do_logout(&client, &config_clone, None);
                 }
             });
             let _ = handle.join();

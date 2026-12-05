@@ -56,9 +56,14 @@ pub fn make_probe_client() -> Client {
 ///
 /// 公网探针会被中间设备改写（响应缺 Content-Length / chunked 未终止，hyper 报
 /// `IncompleteMessage`），门户直连不受这种改写影响，是更可靠的判据。
-pub fn probe_portal(client: &Client, origin: &str) -> Result<AuthStatus, Error> {
+///
+/// 返回 `Ok(None)` 表示这页没有判据价值（常见：`GET /` 返回 404 空正文），
+/// 此时调用方应该换别的判据，**不能当成在线**——以前正是这里把 404 判成了在线。
+pub fn probe_portal(client: &Client, origin: &str) -> Result<Option<AuthStatus>, Error> {
     let resp = client.get(origin).send()?;
     let base = resp.url().clone();
+    // status 要在 bytes() 之前取：bytes() 会消费 resp
+    let status = resp.status();
 
     // 门户自己 302 到认证入口
     if let Some(loc) = resp
@@ -68,7 +73,14 @@ pub fn probe_portal(client: &Client, origin: &str) -> Result<AuthStatus, Error> 
         .filter(|s| !s.is_empty())
     {
         let target = base.join(loc).map(|u| u.to_string()).unwrap_or_else(|_| loc.to_string());
-        return Ok(AuthStatus::Offline { intercept_url: target });
+        tracing::debug!("门户直探 {origin}：status={status} 302 到 {target}，判为被拦截");
+        return Ok(Some(AuthStatus::Offline { intercept_url: target }));
+    }
+
+    // 非 2xx 的页面没有判据价值（门户根路径本来就可能没有首页，返回 404）
+    if !status.is_success() {
+        tracing::debug!("门户直探 {origin}：status={status} 不是 2xx，本次无结论");
+        return Ok(None);
     }
 
     let bytes = resp.bytes()?;
@@ -77,10 +89,34 @@ pub fn probe_portal(client: &Client, origin: &str) -> Result<AuthStatus, Error> 
 
     if fields.contains_key("module") || fields.contains_key("userIndex") {
         // 门户能打开且带登录表单/在线信息 → 处于被拦截状态
-        Ok(AuthStatus::Offline { intercept_url: origin.to_string() })
-    } else {
-        Ok(AuthStatus::Online)
+        tracing::debug!(
+            "门户直探 {origin}：status={status} 正文长度={} 字段数={}，判为被拦截",
+            text.len(),
+            fields.len()
+        );
+        return Ok(Some(AuthStatus::Offline { intercept_url: origin.to_string() }));
     }
+
+    // 没有表单字段但正文像门户页（commonauth / smp/ 之类），同样是被拦截
+    if body_looks_like_portal(&text) {
+        tracing::debug!(
+            "门户直探 {origin}：status={status} 正文长度={} 像门户页，判为被拦截",
+            text.len()
+        );
+        return Ok(Some(AuthStatus::Offline { intercept_url: origin.to_string() }));
+    }
+
+    // 空正文：可能是中间设备吞了响应，也可能真是空白页，无结论
+    if text.trim().is_empty() {
+        tracing::debug!("门户直探 {origin}：status={status} 正文为空，本次无结论");
+        return Ok(None);
+    }
+
+    tracing::debug!(
+        "门户直探 {origin}：status={status} 正文长度={} 没有登录表单，判为在线",
+        text.len()
+    );
+    Ok(Some(AuthStatus::Online))
 }
 
 /// 门户根地址：保留 scheme/host/port，而不是退化成裸 host
@@ -265,10 +301,13 @@ fn raw_http_get(url_str: &str, timeout: Duration) -> Result<RawResponse, String>
     Ok(parse_raw_response(&String::from_utf8_lossy(&buf)))
 }
 
-/// 探针期望的“在线”正文：204 空正文，或微软/安卓的固定文本
+/// 探针期望的“在线”正文：微软 / 安卓探针的固定文本
+///
+/// 注意：**空正文不算在线**。中间设备吞掉响应时也会给一个空的 200，
+/// 把它当在线正是「界面显示在线、点下线却说已离线」的根源。
 fn is_online_body(body: &str) -> bool {
     let t = body.trim();
-    t.is_empty() || t.contains("Microsoft Connect Test") || t.contains("NetworkManager")
+    !t.is_empty() && (t.contains("Microsoft Connect Test") || t.contains("NetworkManager"))
 }
 
 /// 正文是不是门户页面（被拦截，但没给跳转地址时的判据）
@@ -288,43 +327,76 @@ fn body_looks_like_portal(body: &str) -> bool {
 /// `IncompleteMessage`，裸收字节才能读到那段 `<script>self.location.href=…</script>`。
 pub fn get_intercept_url() -> Result<Option<String>, String> {
     let mut last_err = String::from("没有可用的探测地址");
+    // 是否遇到过 2xx：所有探针都给不出明确结论时，宁可判在线，也别把能上网误判成离线
+    let mut saw_success = false;
 
     for probe in PROBE_URLS {
         let raw = match raw_http_get(probe, Duration::from_secs(3)) {
             Ok(raw) => raw,
             Err(e) => {
+                tracing::debug!("探测 {probe}：请求失败（{e}），换下一个");
                 last_err = format!("{probe} -> {e}");
                 continue;
             }
         };
 
+        tracing::debug!(
+            "探测 {probe}：status={:?} location={:?} 正文长度={}",
+            raw.status,
+            raw.location,
+            raw.body.len()
+        );
+
+        if raw.status.map(|s| (200..300).contains(&s)).unwrap_or(false) {
+            saw_success = true;
+        }
+
         // 1) 响应头直接给了跳转
         if let Some(loc) = raw.location.as_deref() {
-            return Ok(Some(absolute_url(probe, loc)));
+            let target = absolute_url(probe, loc);
+            tracing::debug!("{probe}：302 跳转到 {target}，判为被拦截");
+            return Ok(Some(target));
         }
 
         // 2) 正文里塞了 JS 跳转（这台网络的典型形态）
         if let Some(href) = extract_script_redirect(&raw.body) {
-            return Ok(Some(absolute_url(probe, &href)));
+            let target = absolute_url(probe, &href);
+            tracing::debug!("{probe}：页内 JS 跳转到 {target}，判为被拦截");
+            return Ok(Some(target));
         }
 
-        // 3) 204，或探针的在线正文
-        if raw.status == Some(204) || is_online_body(&raw.body) {
+        // 3) 204 是探针的标准在线应答
+        if raw.status == Some(204) {
+            tracing::debug!("{probe}：204，判为在线");
             return Ok(None);
         }
 
-        // 4) 收到字节但既没状态行也没正文：这次探测不可信，换下一个
-        if raw.status.is_none() && raw.body.trim().is_empty() {
-            last_err = format!("{probe} -> 响应无法解析");
-            continue;
+        // 4) 微软 / 安卓探针的固定在线正文
+        if is_online_body(&raw.body) {
+            tracing::debug!("{probe}：命中在线正文，判为在线");
+            return Ok(None);
         }
 
         // 5) 200 但正文像门户页面：被拦截，只是没给跳转地址
         if body_looks_like_portal(&raw.body) {
+            tracing::debug!("{probe}：正文像门户页面，判为被拦截");
             return Ok(Some(probe.to_string()));
         }
 
-        // 6) 其余按在线处理，避免把“能上网”误判成离线
+        // 6) 空正文：多半被中间设备吞了，这次探测不可信，换下一个
+        if raw.body.trim().is_empty() {
+            tracing::debug!("{probe}：正文为空（status={:?}），本次不可信，换下一个", raw.status);
+            last_err = format!("{probe} -> 响应为空，无法判断");
+            continue;
+        }
+
+        // 7) 有正文但不像门户：按在线处理
+        tracing::debug!("{probe}：未知正文，暂按在线处理");
+        return Ok(None);
+    }
+
+    if saw_success {
+        tracing::warn!("所有探针都没给出明确结论（但都返回了 2xx），按在线处理");
         return Ok(None);
     }
 
@@ -332,7 +404,7 @@ pub fn get_intercept_url() -> Result<Option<String>, String> {
 }
 
 /// 当前网络状态枚举
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum AuthStatus {
     /// 在线
     Online,
@@ -370,19 +442,37 @@ pub fn do_status(portal_origin: Option<&str>) -> AuthStatus {
     // 1) 有缓存门户地址就直接打门户
     if let Some(origin) = portal_origin {
         match probe_portal(&client, origin) {
-            Ok(s) => return s,
-            Err(e) => tracing::debug!("门户直探失败: {:?}，回退公网探针", e),
+            Ok(Some(s)) => {
+                tracing::debug!("状态判定：门户直探 {origin} -> {s:?}");
+                return s;
+            }
+            Ok(None) => {
+                tracing::debug!("门户直探 {origin} 没有判据，回退公网探针");
+            }
+            Err(e) => tracing::debug!("门户直探失败: {e:?}，回退公网探针"),
         }
     }
 
     // 2) 公网探针（裸 TCP，绕过 hyper 的严格校验）
     match get_intercept_url() {
-        Ok(Some(url)) => AuthStatus::Offline { intercept_url: url },
-        Ok(None) => AuthStatus::Online,
+        Ok(Some(url)) => {
+            tracing::debug!("状态判定：公网探针被拦截 -> {url}");
+            AuthStatus::Offline { intercept_url: url }
+        }
+        Ok(None) => {
+            tracing::debug!("状态判定：公网探针判定为在线");
+            AuthStatus::Online
+        }
         Err(e) => {
             // 3) 裸探测也不通时，再试一次默认门户地址
             match probe_portal(&client, DEFAULT_PORTAL) {
-                Ok(s) => s,
+                Ok(Some(s)) => {
+                    tracing::debug!("状态判定：默认门户直探 {DEFAULT_PORTAL} -> {s:?}");
+                    s
+                }
+                Ok(None) => AuthStatus::Failed(format!(
+                    "{e}；默认门户 {DEFAULT_PORTAL} 也没有判据"
+                )),
                 Err(pe) => AuthStatus::Failed(format!("{e}；门户直探失败: {pe}")),
             }
         }
@@ -411,6 +501,10 @@ pub enum LoginResult {
     NetworkError(String),
     /// 登录页里没解析到RSA模数
     MissingModule,
+    /// 门户要求验证码：自动登录没法替用户看图，只能转人工
+    CaptchaRequired {
+        message: String,
+    },
 }
 
 /// SMP 登录参数。
@@ -422,6 +516,47 @@ pub struct LoginParams {
     pub secret_format: SecretFormat,
     /// 登录成功后缓存的门户根地址；公网探针不可用时用它直接发起认证
     pub portal_origin: Option<String>,
+}
+
+/// 按响应头 / 内容猜测字符集解码。
+///
+/// 华为门户页面基本都是 GBK，直接 `from_utf8_lossy` 会把中文变成一串「֤ʧ」。
+fn decode_body(bytes: &[u8], content_type: Option<&str>) -> String {
+    // 1) 响应头里声明了 charset 就照它来
+    if let Some(ct) = content_type {
+        let lower = ct.to_ascii_lowercase();
+        if let Some(pos) = lower.find("charset=") {
+            let label = ct[pos + "charset=".len()..]
+                .split(|c: char| c == ';' || c.is_whitespace())
+                .next()
+                .unwrap_or("")
+                .trim_matches('"')
+                .trim_matches('\'');
+            if !label.is_empty() {
+                if let Some(enc) = encoding_rs::Encoding::for_label(label.as_bytes()) {
+                    let (text, _, _) = enc.decode(bytes);
+                    return text.into_owned();
+                }
+            }
+        }
+    }
+
+    // 2) 本身就是合法 UTF-8
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+
+    // 3) 兜底按 GBK 解（GB18030 的常用子集，华为门户默认页就是它）
+    let (text, _, _) = encoding_rs::GBK.decode(bytes);
+    text.into_owned()
+}
+
+/// 取响应头里的 Content-Type，供 `decode_body` 判断字符集
+fn content_type_of(resp: &reqwest::blocking::Response) -> Option<String> {
+    resp.headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string())
 }
 
 /// GET 一个地址，手动跟随 302（客户端已禁用自动跟随），返回 (最终地址, 页面文本)
@@ -444,19 +579,24 @@ fn fetch_text(client: &Client, url: &str) -> Result<(Url, String), String> {
             }
         }
 
+        let ct = content_type_of(&resp);
         let bytes = resp.bytes().map_err(|e| e.to_string())?;
-        return Ok((base, String::from_utf8_lossy(&bytes).into_owned()));
+        return Ok((base, decode_body(&bytes, ct.as_deref())));
     }
 
     // 跳转次数用尽，最后再取一次
     let resp = client.get(&current).send().map_err(|e| e.to_string())?;
     let base = resp.url().clone();
+    let ct = content_type_of(&resp);
     let bytes = resp.bytes().map_err(|e| e.to_string())?;
-    Ok((base, String::from_utf8_lossy(&bytes).into_owned()))
+    Ok((base, decode_body(&bytes, ct.as_deref())))
 }
 
 /// 拉取登录页：跟随 3xx 与页内二级跳转，直到解析出带 module 的表单
-fn fetch_login_page(client: &Client, entry_url: &str) -> Result<(String, HashMap<String, String>), String> {
+fn fetch_login_page(
+    client: &Client,
+    entry_url: &str,
+) -> Result<(String, String, HashMap<String, String>), String> {
     let mut next = entry_url.to_string();
     let mut last_url = entry_url.to_string();
     let mut last_text = String::new();
@@ -493,13 +633,86 @@ fn fetch_login_page(client: &Client, entry_url: &str) -> Result<(String, HashMap
         tracing::warn!("登录页未解析到 module，最终地址: {}，正文片段: {}", last_url, snippet);
     }
 
-    Ok((last_url, last_fields))
+    Ok((last_url, last_text, last_fields))
 }
 
-pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
+/// 登录第一阶段的结果：拦截已探测、登录页已抓取、表单已组装，但**没有提交**
+///
+/// 带验证码的门户里，验证码是绑在这一次会话（cookie）上的；如果重新走一遍登录，
+/// 会重新 GET 登录页、服务端重新生成验证码，用户刚看到的那张图就作废了。
+/// 所以登录拆成两段：`prepare_login` 备好表单与验证码图片，用户填完再调用
+/// `submit_login`，用**同一个** `Client` 提交，会话不变。
+#[derive(Clone)]
+pub struct LoginPrepared {
+    /// 拦截页地址（带 s / id / serialno 等签名参数），提交时作为 Referer
+    pub intercept_url: String,
+    /// 门户根地址 scheme://host:port
+    pub portal_origin: String,
+    /// 已组装好的表单字段（缺 password / validcode）
+    body: HashMap<String, String>,
+    module: String,
+    exponent: String,
+    mac: String,
+    user_ip: String,
+    /// 门户是否要求验证码
+    pub needs_captcha: bool,
+    /// 验证码图片字节
+    pub captcha_image: Option<Vec<u8>>,
+    /// 验证码图片地址
+    captcha_url: Option<String>,
+}
+
+/// 登录页里是否带验证码输入框
+fn page_needs_captcha(html: &str) -> bool {
+    static CAPTCHA_INPUT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<input\b[^>]*name\s*=\s*["']?validcode"#).unwrap()
+    });
+    CAPTCHA_INPUT_RE.is_match(html)
+}
+
+/// 验证码图片地址：优先取页面里 `<img src>` 的真实值，取不到就按约定用 `./validcode`
+fn page_captcha_src(html: &str) -> Option<String> {
+    static CAPTCHA_IMG_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?i)<img\b[^>]*src\s*=\s*["']?([^"'\s>]*validcode[^"'\s>]*)"#).unwrap()
+    });
+    CAPTCHA_IMG_RE
+        .captures(html)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+}
+
+/// 直接拉验证码图片字节（同一 Client 才有同一 cookie 会话）
+fn fetch_captcha_bytes(client: &Client, url: &str) -> Result<Vec<u8>, String> {
+    let resp = client
+        .get(url)
+        .header("Cache-Control", "no-cache")
+        .send()
+        .map_err(|e| format!("请求验证码失败: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("验证码请求返回 {}", resp.status()));
+    }
+
+    let bytes = resp.bytes().map_err(|e| format!("读取验证码失败: {e}"))?.to_vec();
+    if bytes.is_empty() {
+        return Err("验证码图片为空".to_string());
+    }
+    Ok(bytes)
+}
+
+/// 重新拉一张验证码（点“换一张”时调用），沿用同一会话
+pub fn fetch_captcha(client: &Client, prepared: &LoginPrepared) -> Result<Vec<u8>, String> {
+    let url = prepared
+        .captcha_url
+        .as_deref()
+        .ok_or_else(|| "该登录会话没有验证码地址".to_string())?;
+    fetch_captcha_bytes(client, url)
+}
+
+pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepared, LoginResult> {
     // 1) 探测拦截，拿到带签名的认证入口（里面含 s / id / serialno 等会话参数）
     let intercept_url = match get_intercept_url() {
-        Ok(None) => return LoginResult::AlreadyOnline,
+        Ok(None) => return Err(LoginResult::AlreadyOnline),
         Ok(Some(url)) => url,
         Err(e) => {
             // 公网探针被中间设备改写/掐断时，直接用缓存的门户地址作为认证入口
@@ -514,7 +727,7 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
 
     let intercept = match Url::parse(&intercept_url) {
         Ok(u) => u,
-        Err(e) => return LoginResult::NetworkError(format!("拦截地址非法: {e}")),
+        Err(e) => return Err(LoginResult::NetworkError(format!("拦截地址非法: {e}"))),
     };
 
     // 2) 保留完整的 scheme://host:port，别退化成裸 host
@@ -525,10 +738,14 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         .unwrap_or_else(|| "192.168.8.206".to_string());
 
     // 3) GET 登录页，解析隐藏字段；页面里的明文才是真值
-    let (_page_url, fields) = match fetch_login_page(client, &intercept_url) {
+    let (page_url, page_text, fields) = match fetch_login_page(client, &intercept_url) {
         Ok(v) => v,
-        Err(e) => return LoginResult::NetworkError(format!("GET 登录页失败: {e}")),
+        Err(e) => return Err(LoginResult::NetworkError(format!("GET 登录页失败: {e}"))),
     };
+    tracing::debug!(
+        "登录准备：拦截地址={intercept_url} 门户={portal_origin} 登录页={page_url} 解析字段数={}",
+        fields.len()
+    );
 
     let mac = fields.get("mac").cloned().filter(|s| !s.is_empty()).unwrap_or_else(local_mac);
     let user_ip = fields
@@ -546,7 +763,7 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         .unwrap_or_else(|| "10001".to_string());
     let module = match fields.get("module") {
         Some(m) if !m.is_empty() => m.clone(),
-        _ => return LoginResult::MissingModule,
+        _ => return Err(LoginResult::MissingModule),
     };
 
     // encryptIp 以页面为准；拦截 URL 上的 userip 是混淆串，只能兜底
@@ -561,10 +778,6 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
                 .map(|(_, v)| v.to_string())
         })
         .unwrap_or_default();
-
-    // 加密密码
-    let secret = build_secret(&params.password, params.secret_format, &mac, &user_ip);
-    let enc_pwd = rsa_encrypt(&secret, &exponent, &module);
 
     // 4) 组装 body：拦截 URL 的 query 打底（保住 s/id/serialno 等）→ 页面字段覆盖 → 计算值最终覆盖
     let mut body: HashMap<String, String> = intercept
@@ -629,25 +842,144 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         format!("./passwordprotectionservlet?kind=toFindPasswordPage&userIp={user_ip}"),
     );
     body.insert("userId".to_string(), params.username.clone());
-    body.insert("password".to_string(), enc_pwd);
+
+    // 5) 验证码：门户要求时先拉一张图，交给用户识别
+    let needs_captcha = page_needs_captcha(&page_text);
+    let captcha_src = page_captcha_src(&page_text).unwrap_or_else(|| "./validcode".to_string());
+    let captcha_url = Url::parse(&page_url)
+        .ok()
+        .and_then(|base| base.join(&captcha_src).ok())
+        .or_else(|| {
+            Url::parse(&portal_origin)
+                .ok()
+                .and_then(|base| base.join(&captcha_src).ok())
+        })
+        .map(|u| u.to_string());
+
+    let captcha_image = if needs_captcha {
+        match captcha_url.as_deref() {
+            Some(url) => match fetch_captcha_bytes(client, url) {
+                Ok(bytes) => Some(bytes),
+                Err(e) => {
+                    tracing::warn!("拉取验证码失败: {e}");
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
+
+    if needs_captcha {
+        tracing::info!("门户要求验证码，登录转人工输入");
+    }
+
+    Ok(LoginPrepared {
+        intercept_url,
+        portal_origin,
+        body,
+        module,
+        exponent,
+        mac,
+        user_ip,
+        needs_captcha,
+        captcha_image,
+        captcha_url,
+    })
+}
+
+/// 失败页常常被压成一大段文字，只挑出关键那一句，避免提示框糊一大坨
+fn failure_reason(title: &str, visible: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "验证码错误", "验证码", "密码错误", "用户名不存在", "已欠费", "被锁定", "失败", "错误",
+    ];
+
+    let chars: Vec<char> = visible.chars().collect();
+    let total = chars.len();
+
+    for kw in KEYWORDS {
+        if let Some(pos) = visible.find(kw) {
+            let cpos = visible[..pos].chars().count();
+            let start = cpos.saturating_sub(8);
+            let end = (cpos + kw.chars().count() + 24).min(total);
+            let snippet: String = chars[start..end].iter().collect();
+            let snippet = snippet.trim();
+            if !snippet.is_empty() {
+                return snippet.to_string();
+            }
+        }
+    }
+
+    let title = title.trim();
+    if !title.is_empty() {
+        return title.to_string();
+    }
+
+    chars.iter().take(60).collect()
+}
+
+/// 登录第二阶段：RSA 加密密码，连同验证码一起 POST
+///
+/// `prepared` 必须来自 `prepare_login`，并用同一个 `Client` 提交，
+/// 否则 cookie 会话对不上，验证码一定失效。
+pub fn submit_login(
+    client: &Client,
+    prepared: &LoginPrepared,
+    password: &str,
+    secret_format: SecretFormat,
+    validcode: Option<&str>,
+) -> LoginResult {
+    let mut body = prepared.body.clone();
+
+    // 加密密码
+    let secret = build_secret(password, secret_format, &prepared.mac, &prepared.user_ip);
+    body.insert(
+        "password".to_string(),
+        rsa_encrypt(&secret, &prepared.exponent, &prepared.module),
+    );
+
+    // 验证码由用户填写
+    if let Some(code) = validcode {
+        let code = code.trim();
+        if !code.is_empty() {
+            body.insert("validcode".to_string(), code.to_string());
+        }
+    }
 
     // POST
-    let post_url = format!("{portal_origin}{AUTH_PATH}");
+    let post_url = format!("{}{}", prepared.portal_origin, AUTH_PATH);
+    {
+        let mut keys: Vec<&str> = body.keys().map(|k| k.as_str()).collect();
+        keys.sort();
+        tracing::debug!(
+            "提交登录：POST {post_url} 带验证码={} 字段={:?}",
+            body.get("validcode").map(|c| !c.is_empty()).unwrap_or(false),
+            keys
+        );
+    }
     let resp = match client
         .post(&post_url)
-        .header("Referer", &intercept_url)
-        .header("Origin", &portal_origin)
+        .header("Referer", &prepared.intercept_url)
+        .header("Origin", &prepared.portal_origin)
         .form(&body)
         .send()
         {
             Ok(r) => r,
             Err(e) => return LoginResult::NetworkError(format!("POST 登录失败: {e}")),
         };
+    let resp_ct = content_type_of(&resp);
+    let resp_status = resp.status();
     let resp_bytes = match resp.bytes() {
         Ok(b) => b,
         Err(e) => return LoginResult::NetworkError(format!("读取响应失败: {e}")),
     };
-    let resp_text = String::from_utf8_lossy(&resp_bytes).into_owned();
+    let resp_text = decode_body(&resp_bytes, resp_ct.as_deref());
+    {
+        // 门户失败页里往往写明了原因（验证码错误 / 密码错误 / 欠费……），留一份现场
+        let snippet: String = resp_text.chars().take(600).collect();
+        tracing::debug!("登录响应 {}: {}", resp_status, snippet);
+    }
     let visible = extract_visible_text(&resp_text);
 
     // 提取 title
@@ -682,11 +1014,29 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
             online_fields,
             visible,
             title,
-            portal_origin,
+            portal_origin: prepared.portal_origin.clone(),
         }
     } else {
-        LoginResult::Failed { title, visible }
+        let reason = failure_reason(&title, &visible);
+        LoginResult::Failed { title, visible: reason }
     }
+}
+
+/// 一步到位的登录（自动重连用）：门户要验证码时直接返回 `CaptchaRequired`，
+/// 因为自动流程没法替用户看图，只能请用户手动登录一次。
+pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
+    let prepared = match prepare_login(client, &params) {
+        Ok(p) => p,
+        Err(r) => return r,
+    };
+
+    if prepared.needs_captcha {
+        return LoginResult::CaptchaRequired {
+            message: "门户要求输入验证码，已停止自动登录，请手动完成一次登录".to_string(),
+        };
+    }
+
+    submit_login(client, &prepared, &params.password, params.secret_format, None)
 }
 
 /// 登出结果。
@@ -704,12 +1054,31 @@ pub enum LogoutResult {
     NetworkError(String),
 }
 
-pub fn do_logout(client: &Client, config: &SmpConfig) -> LogoutResult {
-    // 已离线？
-    match get_intercept_url() {
-        Ok(Some(_)) => return LogoutResult::AlreadyOffline,
-        Ok(None) => {}
-        Err(e) => {
+pub fn do_logout(
+    client: &Client,
+    config: &SmpConfig,
+    current_status: Option<&AuthStatus>,
+) -> LogoutResult {
+    // 判据优先沿用界面上的状态：界面显示在线就照在线执行，界面显示离线就直接返回。
+    // 以前这里单独再探一次，探针抖一下就跟界面打架，于是出现
+    // 「明明显示在线，点下线却提示已经下线」。
+    let resolved = match current_status {
+        Some(status) => {
+            tracing::info!("登出前判断：沿用界面状态 {status:?}");
+            status.clone()
+        }
+        None => do_status(config.portal_origin.as_deref()),
+    };
+
+    match &resolved {
+        AuthStatus::Offline { intercept_url } => {
+            tracing::info!("登出前判断：已经离线（拦截地址 {intercept_url}），无需登出");
+            return LogoutResult::AlreadyOffline;
+        }
+        AuthStatus::Online => {
+            tracing::info!("登出前判断：在线，继续走登出流程");
+        }
+        AuthStatus::Failed(e) => {
             // 探测不可用不要直接放弃：有门户地址就按“已登录”继续走登出
             if config.portal_origin.is_some() {
                 tracing::warn!("探测失败（{e}），按已登录处理，继续登出");
@@ -733,8 +1102,9 @@ pub fn do_logout(client: &Client, config: &SmpConfig) -> LogoutResult {
         for path in [AUTH_PATH, "/"] {
             let url = format!("{portal_origin}{path}");
             if let Ok(resp) = client.get(&url).send() {
+                let ct = content_type_of(&resp);
                 if let Ok(bytes) = resp.bytes() {
-                    let text = String::from_utf8_lossy(&bytes).into_owned();
+                    let text = decode_body(&bytes, ct.as_deref());
                     let f = parse_hidden_fields(&text);
                     if f.contains_key("userIndex") {
                         online_fields = f;
@@ -808,18 +1178,29 @@ pub fn do_logout(client: &Client, config: &SmpConfig) -> LogoutResult {
         Err(e) => return LogoutResult::NetworkError(format!("POST 登出失败: {e}")),
     };
 
+    let ct = content_type_of(&resp);
     let bytes = match resp.bytes() {
         Ok(b) => b,
         Err(e) => return LogoutResult::NetworkError(format!("读取响应失败: {e}")),
     };
-    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let text = decode_body(&bytes, ct.as_deref());
     let visible = extract_visible_text(&text);
+    {
+        let snippet: String = text.chars().take(600).collect();
+        tracing::debug!("登出响应: {snippet}");
+    }
 
-    // 复探：登出成功后应重新被拦截
+    // 复探：登出成功后应重新被拦截（同样用 do_status，保持判据一致）
     std::thread::sleep(Duration::from_secs(1));
-    match get_intercept_url() {
-        Ok(Some(_)) => LogoutResult::Success,
-        Ok(None) => LogoutResult::Failed { title: String::new(), visible },
-        Err(e) => LogoutResult::NetworkError(format!("复探失败: {e}")),
+    match do_status(Some(&portal_origin)) {
+        AuthStatus::Offline { .. } => {
+            tracing::info!("登出后复探：已被拦截，登出成功");
+            LogoutResult::Success
+        }
+        AuthStatus::Online => {
+            tracing::warn!("登出后复探：仍在线，登出未生效");
+            LogoutResult::Failed { title: String::new(), visible: failure_reason("", &visible) }
+        }
+        AuthStatus::Failed(e) => LogoutResult::NetworkError(format!("复探失败: {e}")),
     }
 }

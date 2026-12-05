@@ -1,6 +1,7 @@
 use eframe::egui;
 use reqwest::blocking::Client;
-use simple_login::smp::{AuthStatus, do_status, do_login, do_logout, LoginResult, LogoutResult, LoginParams, SmpConfig, get_intercept_url, DEFAULT_PORTAL};
+use simple_login::smp::{AuthStatus, do_status, do_logout, LoginResult, LogoutResult, LoginParams, SmpConfig, get_intercept_url, DEFAULT_PORTAL,
+    prepare_login, submit_login, fetch_captcha, LoginPrepared};
 use tracing::{info, error, warn};
 use crate::widgets::{ToastLevel, ToastManager};
 use crate::smp::save_config;
@@ -18,6 +19,10 @@ impl Default for NetworkOperation {
 enum NetOpResult {
     Login(LoginResult),
     Logout(LogoutResult),
+    /// 第一阶段跑完，门户要验证码：把会话和图片交回主线程
+    NeedCaptcha(Box<LoginPrepared>),
+    /// 重新拉验证码的结果
+    CaptchaRefreshed(Result<Vec<u8>, String>),
 }
 
 pub struct HomePage {
@@ -28,6 +33,13 @@ pub struct HomePage {
     result_rx: Option<Receiver<NetOpResult>>,
     get_intercept_url_result_rx: Option<Receiver<Result<Option<String>, String>>>,
     pub intercept_url: String,
+    /// 等用户填验证码的登录会话（持有它就等于持有那次 cookie 会话）
+    login_session: Option<Box<LoginPrepared>>,
+    /// 验证码纹理
+    captcha_tex: Option<egui::TextureHandle>,
+    captcha_input: String,
+    captcha_hint: Option<String>,
+    captcha_refreshing: bool,
 }
 
 
@@ -42,7 +54,44 @@ impl HomePage {
             result_rx: None,
             get_intercept_url_result_rx: None,
             intercept_url: String::new(),
+            login_session: None,
+            captcha_tex: None,
+            captcha_input: String::new(),
+            captcha_hint: None,
+            captcha_refreshing: false,
         }
+    }
+
+    /// 把验证码图片字节解码成 egui 纹理
+    fn load_captcha_texture(&mut self, ctx: &egui::Context, bytes: Option<&[u8]>) {
+        self.captcha_tex = None;
+        let Some(bytes) = bytes else { return };
+
+        match image::load_from_memory(bytes) {
+            Ok(img) => {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                self.captcha_tex = Some(ctx.load_texture(
+                    "captcha",
+                    color,
+                    egui::TextureOptions::NEAREST,
+                ));
+            }
+            Err(e) => {
+                warn!("验证码图片解码失败: {}", e);
+                self.captcha_hint = Some("验证码图片无法解码，点“换一张”重试".to_string());
+            }
+        }
+    }
+
+    /// 关掉验证码会话
+    fn clear_captcha(&mut self) {
+        self.login_session = None;
+        self.captcha_tex = None;
+        self.captcha_input.clear();
+        self.captcha_hint = None;
+        self.captcha_refreshing = false;
     }
 
     pub fn ui(
@@ -95,6 +144,11 @@ impl HomePage {
             });
         } else {
             if ui.button("执行操作").clicked() {
+                // 0. 已经弹着验证码窗口时，先让用户把那张图填完
+                if self.login_session.is_some() {
+                    toast_manager.push(ToastLevel::Warning, "请先完成验证码输入");
+                    return;
+                }
                 // 1. 前置拦截：根据当前状态防止无效操作
                 match (&self.selected_op, &self.status) {
                     (NetworkOperation::Online, Some(AuthStatus::Online)) => {
@@ -141,15 +195,36 @@ impl HomePage {
 
                 // 克隆配置 (do_logout 需要)
                 let config_clone = smp_config.clone();
+                // 把界面当前状态一起带过去：登出判据就用界面这一份，避免两次探测结果打架
+                let status_snapshot = self.status.clone();
+                info!("准备执行网络操作: {:?}，当前状态: {:?}", op, status_snapshot);
 
                 // 4. 启动后台线程
                 std::thread::spawn(move || {
                     let result = match op {
                         NetworkOperation::Online => {
-                            NetOpResult::Login(do_login(&client_clone, params))
+                            // 登录拆两步：先备好表单（顺带把验证码图片拿回来），
+                            // 门户要验证码就交给主线程弹窗，否则直接提交
+                            match prepare_login(&client_clone, &params) {
+                                Ok(prepared) if prepared.needs_captcha => {
+                                    NetOpResult::NeedCaptcha(Box::new(prepared))
+                                }
+                                Ok(prepared) => NetOpResult::Login(submit_login(
+                                    &client_clone,
+                                    &prepared,
+                                    &params.password,
+                                    params.secret_format,
+                                    None,
+                                )),
+                                Err(e) => NetOpResult::Login(e),
+                            }
                         }
                         NetworkOperation::Offline => {
-                            NetOpResult::Logout(do_logout(&client_clone, &config_clone))
+                            NetOpResult::Logout(do_logout(
+                                &client_clone,
+                                &config_clone,
+                                status_snapshot.as_ref(),
+                            ))
                         }
                     };
                     let _ = tx.send(result);
@@ -157,11 +232,12 @@ impl HomePage {
             }
 
             if ui.button("打开网页认证").clicked() {
-                info!("开始尝试网络操作...");
+                info!("获取认证入口…");
                 let (tx, rx) = channel();
                 self.get_intercept_url_result_rx = Some(rx);
                 std::thread::spawn(move || {
                     let result = get_intercept_url();
+                    tracing::debug!("打开网页认证：探测结果 {result:?}");
                     let _ = tx.send(result);
                 });
             };
@@ -175,7 +251,33 @@ impl HomePage {
                     self.result_rx = None; // 清理通道
 
                     match result {
+                        NetOpResult::NeedCaptcha(prepared) => {
+                            // 先把图片转成纹理，再留住会话；会话一换 cookie 就变，验证码立刻作废
+                            self.load_captcha_texture(ui.ctx(), prepared.captcha_image.as_deref());
+                            self.login_session = Some(prepared);
+                            self.captcha_input.clear();
+                            self.captcha_hint = None;
+                            info!("门户要求验证码，已弹出输入窗口");
+                        }
+                        NetOpResult::CaptchaRefreshed(refreshed) => {
+                            self.captcha_refreshing = false;
+                            match refreshed {
+                                Ok(bytes) => {
+                                    if let Some(session) = self.login_session.as_mut() {
+                                        session.captcha_image = Some(bytes.clone());
+                                    }
+                                    self.load_captcha_texture(ui.ctx(), Some(bytes.as_slice()));
+                                    self.captcha_hint = None;
+                                }
+                                Err(e) => {
+                                    warn!("刷新验证码失败: {}", e);
+                                    self.captcha_hint = Some(e);
+                                }
+                            }
+                        }
                         NetOpResult::Login(login_res) => {
+                            // 提交结束，验证码会话的使命完成
+                            self.clear_captcha();
                             match login_res {
                                 LoginResult::AlreadyOnline => {
                                     toast_manager.push(ToastLevel::Warning, "您已上线");
@@ -201,6 +303,9 @@ impl HomePage {
                                 }
                                 LoginResult::MissingModule => {
                                     toast_manager.push(ToastLevel::Error, "无法完成登录：模数丢失");
+                                }
+                                LoginResult::CaptchaRequired { message } => {
+                                    toast_manager.push(ToastLevel::Warning, message);
                                 }
                             }
                         }
@@ -285,6 +390,125 @@ impl HomePage {
                     toast_manager.push(ToastLevel::Error, "线程意外终止");
                     error!("get_intercept_url 线程 Disconnected");
                 }
+            }
+        }
+
+        // 6) 验证码窗口（有会话时才显示）
+        self.captcha_window(ui, client, toast_manager, smp_config, password);
+    }
+
+    /// 验证码输入窗口
+    fn captcha_window(
+        &mut self,
+        ui: &mut egui::Ui,
+        client: &Client,
+        toast_manager: &mut ToastManager,
+        smp_config: &mut SmpConfig,
+        password: &str,
+    ) {
+        if self.login_session.is_none() {
+            return;
+        }
+
+        let ctx = ui.ctx().clone();
+        let mut do_submit = false;
+        let mut do_refresh = false;
+        let mut do_cancel = false;
+
+        egui::Window::new("输入验证码")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(&ctx, |ui| {
+                ui.label("校园网门户要求输入验证码，请照图填写：");
+                ui.add_space(6.0);
+
+                match &self.captcha_tex {
+                    Some(tex) => {
+                        // 验证码图很小，放大 2.5 倍才看得清
+                        ui.add(egui::Image::new((tex.id(), tex.size_vec2() * 2.5)));
+                    }
+                    None => {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(230, 180, 60),
+                            "验证码图片加载失败，点“换一张”重试",
+                        );
+                    }
+                }
+
+                ui.add_space(6.0);
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut self.captcha_input)
+                        .hint_text("验证码")
+                        .desired_width(120.0),
+                );
+                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    do_submit = true;
+                }
+
+                if let Some(hint) = &self.captcha_hint {
+                    ui.colored_label(egui::Color32::from_rgb(230, 90, 90), hint.as_str());
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if self.captcha_refreshing {
+                        ui.spinner();
+                    }
+                    let can_submit = !self.captcha_input.trim().is_empty();
+                    if ui.add_enabled(can_submit, egui::Button::new("确定")).clicked() {
+                        do_submit = true;
+                    }
+                    if ui
+                        .add_enabled(!self.captcha_refreshing, egui::Button::new("换一张"))
+                        .clicked()
+                    {
+                        do_refresh = true;
+                    }
+                    if ui.button("取消").clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+
+        if do_cancel {
+            self.clear_captcha();
+            toast_manager.push(ToastLevel::Info, "已取消本次登录");
+            return;
+        }
+
+        if do_refresh {
+            if let Some(session) = self.login_session.clone() {
+                self.captcha_refreshing = true;
+                self.captcha_hint = None;
+                let client_clone = client.clone();
+                let (tx, rx) = channel();
+                self.result_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let r = fetch_captcha(&client_clone, &session);
+                    let _ = tx.send(NetOpResult::CaptchaRefreshed(r));
+                });
+            }
+        }
+
+        if do_submit {
+            if let Some(session) = self.login_session.take() {
+                let code = self.captcha_input.trim().to_string();
+                let client_clone = client.clone();
+                let pwd = password.to_string();
+                let fmt = smp_config.secret_format;
+
+                self.is_processing = true;
+                self.captcha_tex = None;
+                self.captcha_input.clear();
+                self.captcha_hint = None;
+
+                let (tx, rx) = channel();
+                self.result_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let r = submit_login(&client_clone, &session, &pwd, fmt, Some(code.as_str()));
+                    let _ = tx.send(NetOpResult::Login(r));
+                });
             }
         }
     }

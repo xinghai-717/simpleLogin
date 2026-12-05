@@ -29,6 +29,31 @@ fn load_icon() -> egui::IconData {
     }
 }
 
+/// 构造原生窗口选项。渲染器由调用方决定（fastframe 会再覆盖一次）
+fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_icon(Arc::new(load_icon()))
+            .with_inner_size([545.0, 355.0])
+            .with_maximize_button(false)
+            .with_visible(false),
+        renderer,
+        ..Default::default()
+    }
+}
+
+/// 把应用创建闭包打成一个工厂，便于两种启动路径共用
+fn make_app(
+    fonts: egui::FontDefinitions,
+    log_buffer: Arc<Mutex<VecDeque<String>>>,
+    tray_app: Arc<tray::TrayApp>,
+    single_instance: single_instance::Instance,
+) -> eframe::AppCreator<'static> {
+    Box::new(move |cc| {
+        Ok(Box::new(MyApp::new(cc, fonts, log_buffer, tray_app, single_instance)))
+    })
+}
+
 fn main() {
     // 单实例：已经有进程在跑，就通知它把窗口提到前面，本进程直接退出
     let single_instance = match single_instance::acquire() {
@@ -57,26 +82,38 @@ fn main() {
         tray::TrayApp::new().expect("无法创建系统托盘")
     );
 
-    fastframe_graphics::Graphics::new("SimpleLogin")
-        .run_native(
-            || eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default()
-                    .with_icon(Arc::new(load_icon()))
-                    .with_inner_size([545.0, 355.0])
-                    .with_maximize_button(false)
-                    .with_visible(false),
-                renderer: eframe::Renderer::Glow,
-                ..Default::default()
-            },
-            move || {
-                let fonts = fonts.clone();
-                let log_buffer = log_buffer.clone();
-                let tray_app = Arc::clone(&tray_app);
-                let single_instance = single_instance.clone();
-                Box::new(move |cc| {
-                    Ok(Box::new(MyApp::new(cc, fonts, log_buffer, tray_app, single_instance)))
-                })
-            }
+    // 虚拟机 / 没有 OpenGL 的环境里，glow 会在 wglCreateContext 阶段硬崩
+    // （0xC0000096，catch_unwind 抓不到）：设 SIMPLELOGIN_RENDERER=wgpu 绕开，
+    // 改走 D3D12，驱动不支持时会自动退回 WARP 软件渲染。
+    let forced_wgpu = std::env::var("SIMPLELOGIN_RENDERER")
+        .map(|v| v.eq_ignore_ascii_case("wgpu"))
+        .unwrap_or(false);
+
+    let result = if forced_wgpu {
+        tracing::info!("按 SIMPLELOGIN_RENDERER 强制使用 wgpu 渲染器");
+        eframe::run_native(
+            "SimpleLogin",
+            native_options(eframe::Renderer::Wgpu),
+            make_app(fonts, log_buffer, tray_app, single_instance),
         )
-        .expect("无法启动 GUI");
+    } else {
+        let fonts = fonts.clone();
+        let log_buffer = log_buffer.clone();
+        let tray_app = Arc::clone(&tray_app);
+        let single_instance = single_instance.clone();
+        fastframe_graphics::Graphics::new("SimpleLogin")
+            .run_native(
+                || native_options(eframe::Renderer::Glow),
+                move || {
+                    make_app(
+                        fonts.clone(),
+                        log_buffer.clone(),
+                        Arc::clone(&tray_app),
+                        single_instance.clone(),
+                    )
+                },
+            )
+    };
+
+    result.expect("无法启动 GUI");
 }
