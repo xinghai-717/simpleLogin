@@ -636,6 +636,17 @@ fn fetch_login_page(
     Ok((last_url, last_text, last_fields))
 }
 
+/// 只在字段缺失或为空时写入，页面已有值一律不动
+fn fill_if_empty(body: &mut HashMap<String, String>, key: &str, value: &str) {
+    if value.is_empty() {
+        return;
+    }
+    let need = body.get(key).map(|v| v.is_empty()).unwrap_or(true);
+    if need {
+        body.insert(key.to_string(), value.to_string());
+    }
+}
+
 /// 登录第一阶段的结果：拦截已探测、登录页已抓取、表单已组装，但**没有提交**
 ///
 /// 带验证码的门户里，验证码是绑在这一次会话（cookie）上的；如果重新走一遍登录，
@@ -826,20 +837,24 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| portal_host.clone());
 
+    // 页面给了值的字段一律以页面为准，只补空缺。
+    // 以前这里把 sccpTimestamp / findPswUrl 按本地算出来硬覆盖，等于改了服务端
+    // 会话里的那几个值，锐捷 SMP 直接回「系统提示 / 访问出错!」。
     body.insert("kind".to_string(), "preLogin".to_string());
-    body.insert("mac".to_string(), mac.clone());
-    body.insert("port".to_string(), port.clone());
-    body.insert("vid".to_string(), vid.clone());
-    body.insert("userIp".to_string(), user_ip.clone());
-    body.insert("nasIp".to_string(), nas_ip.clone());
-    body.insert("exponent".to_string(), exponent.clone());
-    body.insert("module".to_string(), module.clone());
-    body.insert("encryptIp".to_string(), encrypt_ip.clone());
-    body.insert("sccpServerIp".to_string(), sccp_server_ip);
-    body.insert("sccpTimestamp".to_string(), now.to_string());
-    body.insert(
-        "findPswUrl".to_string(),
-        format!("./passwordprotectionservlet?kind=toFindPasswordPage&userIp={user_ip}"),
+    fill_if_empty(&mut body, "mac", &mac);
+    fill_if_empty(&mut body, "port", &port);
+    fill_if_empty(&mut body, "vid", &vid);
+    fill_if_empty(&mut body, "userIp", &user_ip);
+    fill_if_empty(&mut body, "nasIp", &nas_ip);
+    fill_if_empty(&mut body, "exponent", &exponent);
+    fill_if_empty(&mut body, "module", &module);
+    fill_if_empty(&mut body, "encryptIp", &encrypt_ip);
+    fill_if_empty(&mut body, "sccpServerIp", &sccp_server_ip);
+    fill_if_empty(&mut body, "sccpTimestamp", &now.to_string());
+    fill_if_empty(
+        &mut body,
+        "findPswUrl",
+        &format!("./passwordprotectionservlet?kind=toFindPasswordPage&userIp={user_ip}"),
     );
     body.insert("userId".to_string(), params.username.clone());
 
@@ -1067,10 +1082,14 @@ pub fn submit_login(
 
     // 加密密码
     let secret = build_secret(password, secret_format, &prepared.mac, &prepared.user_ip);
-    body.insert(
-        "password".to_string(),
-        rsa_encrypt(&secret, &prepared.exponent, &prepared.module),
+    let cipher = rsa_encrypt(&secret, &prepared.exponent, &prepared.module);
+    tracing::debug!(
+        "密码明文长度={} 格式={secret_format:?} 密文长度={} 密文前缀={}",
+        secret.len(),
+        cipher.len(),
+        cipher.chars().take(16).collect::<String>()
     );
+    body.insert("password".to_string(), cipher);
 
     // 验证码由用户填写
     if let Some(code) = validcode {
