@@ -34,6 +34,8 @@ if ($NotesFile) {
     if (-not (Test-Path -LiteralPath $notesPath)) { $notesPath = Join-Path $root $NotesFile }
     if (Test-Path -LiteralPath $notesPath) {
         $notes = [System.IO.File]::ReadAllText((Resolve-Path -LiteralPath $notesPath).Path, [System.Text.Encoding]::UTF8).Trim()
+        # 统一成 \n：免得清单里全是 \r\n 转义，界面上还会多出空行
+        $notes = ($notes -replace "`r`n", "`n") -replace "`r", ""
         Write-Host "更新说明: $notesPath ($($notes.Length) 字)"
     } else {
         Write-Host "[warn] 找不到更新说明 $NotesFile，退回默认文案"

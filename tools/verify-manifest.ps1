@@ -14,7 +14,14 @@ if (-not (Test-Path -LiteralPath $exePath)) {
     exit 3
 }
 
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+# Get-Content -Raw 在 Windows PowerShell 5.1 下按 ANSI(936) 解码，清单里的中文
+# 更新说明会变成乱码，进而让 ConvertFrom-Json 报 "':' or '}' expected"。
+# 所以固定按 UTF-8 读文件。
+$manifestText = [System.IO.File]::ReadAllText(
+    (Resolve-Path -LiteralPath $manifestPath).Path,
+    [System.Text.Encoding]::UTF8
+)
+$manifest = $manifestText | ConvertFrom-Json
 $pkg = $manifest.packages.'x86_64-pc-windows-msvc'
 if ($null -eq $pkg) {
     Write-Host "[错误] 清单里没有 x86_64-pc-windows-msvc 包"

@@ -1,15 +1,15 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "force_update": false,
-  "pub_date": "2026-11-29T10:59:52Z",
-  "notes": "SimpleLogin 2.0.0",
+  "pub_date": "2026-12-05T19:20:25Z",
+  "notes": "## SimpleLogin 2.1.0\n\n这一版主要解决「明明输对了还是登录失败」的排查难题，并补上了需要验证码的门户。\n\n### 新增\n\n- 支持门户验证码登录：认证页要求验证码时自动拉取图片并弹窗，可刷新；提交失败会换一张新的\n- 账号备注名（自定义显示名），多账号切换时不再只看到一串学号\n- 单实例运行：重复启动时激活已有窗口，不会出现两个托盘图标\n\n### 修复\n\n- **登录是否成功改以网络连通性为准**：探针 `connect.rom.miui.com/generate_204` 被放行即判定在线，不再被门户页面的标题文字误导\n- 兼容需要二次提交的门户（preLogin 中间页）：自动带上该页隐藏域续提交一跳\n- 登录表单字段以页面下发值为准：不再覆盖 `sccpTimestamp`、`mac`、`userIp`、`nasIp` 等隐藏字段，只补空缺项\n- 登录失败提示给出真实原因：直接显示门户返回的说明（访问出错、密码错误、超出在线数、会话过期等），不再只显示「RG-SMP 安全管理平台」这一行标题\n- 账号填错先提醒：上线前若当前账号与上次登录成功的 `userId` 不一致，界面先弹提示再提交\n- 无账号时不再自动重连，避免无意义的重试风暴\n\n### 排查与工程\n\n- 登录表单字段改动对比日志：与页面原始值不同的字段会逐条打印，便于定位被覆盖的参数\n- 响应正文完整落盘（`login_stage1.html` / `login_stage2.html`），日志页可直接查看\n- 密码加密链路对齐门户前端：纯 RSA（Tom Wu BigInt 分块 modpow），已核对与 `common_user_auth_login.js` 一致\n- CI：推 master 只出 debug 包，打 `v*` 标签才出 release\n- 发布脚本重写：批处理只做 ASCII 框架，PowerShell 逻辑拆到 `tools\\*.ps1`，修复 Windows 下发布流程的怪报错",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "p3Un6k4utNPENBqrk2R+fYn+s3A3xN8D2pxcFuZRhvj2cj+SJLkQfalpf5OZJ6eTtaebT8Kgf1IeD/IpRsoODw==",
-      "checksum": "sha256:b41e0408abfe09e99071adc98537d6d50aa40e84e059ddc2bb9c9d17ba270228",
+      "signature": "GNoMbJD1NuZ/u8OEDAQMoImiswhzsxB+GZlI6xQpMEteFBI23qEMmNYt1fYCUP2isEdXju08EW8PobIWCMEWAA==",
+      "checksum": "sha256:82bd17fc6816c83f42f33e1a6fc510644e5a6c38403601f9d671e6e863be74d0",
       "package_type": "binary",
-      "size": 35523584
+      "size": 36113408
     }
   }
 }
