@@ -993,13 +993,37 @@ fn dump_response(stage: u8, text: &str) -> Option<std::path::PathBuf> {
     Some(path)
 }
 
-/// 识别“认证中间页”：它不是登录表单（module 为空），却带 commonauth 和自动提交脚本
+/// 网络是否已经放行：探针不再被拦截 = 真正上线
 ///
-/// 返回下一跳要提交的表单（在原表单基础上用页面隐藏域覆盖）。
-fn second_stage_body(
-    html: &str,
-    base: &HashMap<String, String>,
-) -> Option<HashMap<String, String>> {
+/// 页面文字判据太脆（同一套 `RG-SMP` 模板既渲染“成功”也渲染“失败”，
+/// 还有“访问出错!”这种和登录结果无关的异常页），所以成败最终看这一条。
+fn network_online() -> bool {
+    match get_intercept_url() {
+        Ok(None) => true,
+        Ok(Some(url)) => {
+            tracing::debug!("登录后探针仍被拦截: {url}");
+            false
+        }
+        Err(e) => {
+            tracing::warn!("登录后探针失败: {e}");
+            false
+        }
+    }
+}
+
+/// 页面是否明确写着失败（写了就别再往下一跳折腾，直接把原话抛给用户）
+fn page_says_failure(html: &str) -> bool {
+    const WORDS: &[&str] = &["失败", "错误", "出错", "不存在", "已锁定", "已欠费"];
+    let visible = extract_visible_text(html);
+    WORDS.iter().any(|w| visible.contains(w))
+}
+
+/// 识别“认证中间页”，返回**这一页自己要提交的隐藏域**
+///
+/// 中间页已经是独立的表单（表单页才有非空 `module`），第二跳该提交的是它自带的
+/// 隐藏域，而不是把上一跳的整张表单重发一遍——照第一跳原样重发，锐捷 SMP 会直接
+/// 回一张“系统提示 / 访问出错!”。
+fn second_stage_body(html: &str) -> Option<HashMap<String, String>> {
     static AUTO_SUBMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r#"(?i)(document\.[A-Za-z0-9_$]+\.submit\s*\(|window\.location\.(href|replace)|location\.href\s*=\s*["'])"#,
@@ -1009,18 +1033,18 @@ fn second_stage_body(
 
     let fields = parse_hidden_fields(html);
 
-    // 登录页本身带非空 module，是“表单页”不是“中间页”
+    // 非空 module = 登录表单页，不是中间页
     if fields.get("module").map(|m| !m.is_empty()).unwrap_or(false) {
         return None;
     }
-    if !html.contains("commonauth") || !AUTO_SUBMIT_RE.is_match(html) {
+    if fields.is_empty() || !html.contains("commonauth") {
+        return None;
+    }
+    if !AUTO_SUBMIT_RE.is_match(html) {
         return None;
     }
 
-    let mut body = base.clone();
-    for (k, v) in fields {
-        body.insert(k, v);
-    }
+    let mut body = fields;
     let kind = body.get("kind").cloned().unwrap_or_default();
     if kind.is_empty() || kind.eq_ignore_ascii_case("preLogin") {
         body.insert("kind".to_string(), "login".to_string());
@@ -1070,19 +1094,24 @@ pub fn submit_login(
     };
     log_response(1, status, &text);
 
-    // 有些版本的门户把认证拆成两跳：preLogin 只校验密码，返回一张只有隐藏域和
-    // 自动提交脚本的中间页，真正上线是它带出来的第二次 POST（kind=login）。
-    // 以前拿到第一跳就判成败，于是出现“密码明明对，状态却仍是离线”。
+    // 页面明确写着失败就直接收工；否则先探一次网络，放行了就不用再折腾下一跳
     let mut resp_text = text;
-    if let Some(next_body) = second_stage_body(&resp_text, &body) {
-        tracing::info!("认证返回中间页，按二次提交继续（沿用同一会话，不重新取登录页）");
-        log_form("二次提交", &next_body);
-        match post_auth(client, prepared, &next_body) {
-            Ok((s, t)) => {
-                log_response(2, s, &t);
-                resp_text = t;
+    let mut online = false;
+    if !page_says_failure(&resp_text) {
+        online = network_online();
+        if !online {
+            if let Some(next_body) = second_stage_body(&resp_text) {
+                tracing::info!("认证返回中间页，按二次提交继续（只发该页自带的隐藏域）");
+                log_form("二次提交", &next_body);
+                match post_auth(client, prepared, &next_body) {
+                    Ok((s, t)) => {
+                        log_response(2, s, &t);
+                        resp_text = t;
+                        online = network_online();
+                    }
+                    Err(e) => return LoginResult::NetworkError(format!("二次提交失败: {e}")),
+                }
             }
-            Err(e) => return LoginResult::NetworkError(format!("二次提交失败: {e}")),
         }
     }
     let visible = extract_visible_text(&resp_text);
@@ -1113,9 +1142,12 @@ pub fn submit_login(
         visible.to_lowercase().contains(&k_lower) || title.to_lowercase().contains(&k_lower)
     });
 
-    tracing::debug!("登录判定：title={title:?} 判成功={ok} 命中失败词={has_bad}");
+    // 最终判据：网络放行优先，其次才看页面是否自称成功
+    tracing::debug!(
+        "登录判定：title={title:?} 页面自称成功={ok} 命中失败词={has_bad} 网络已放行={online}"
+    );
 
-    if ok && !has_bad {
+    if online || (ok && !has_bad) {
         let online_fields = parse_hidden_fields(&resp_text);
         LoginResult::Success {
             online_fields,
