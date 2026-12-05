@@ -661,6 +661,8 @@ pub struct LoginPrepared {
     pub portal_origin: String,
     /// 已组装好的表单字段（缺 password / validcode）
     body: HashMap<String, String>,
+    /// 登录页原始隐藏字段，用来对比我们改了哪些值
+    page_fields: HashMap<String, String>,
     module: String,
     exponent: String,
     mac: String,
@@ -840,7 +842,13 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     // 页面给了值的字段一律以页面为准，只补空缺。
     // 以前这里把 sccpTimestamp / findPswUrl 按本地算出来硬覆盖，等于改了服务端
     // 会话里的那几个值，锐捷 SMP 直接回「系统提示 / 访问出错!」。
-    body.insert("kind".to_string(), "preLogin".to_string());
+    // 正常流程固定 preLogin（页面 authSubmit 也是这么写的）；排查期可用
+    // SIMPLELOGIN_KIND 覆盖，A/B 试不同取值不必重新编译
+    let kind = std::env::var("SIMPLELOGIN_KIND").unwrap_or_else(|_| "preLogin".to_string());
+    if kind != "preLogin" {
+        tracing::warn!("按 SIMPLELOGIN_KIND 覆盖 kind={kind}");
+    }
+    body.insert("kind".to_string(), kind);
     fill_if_empty(&mut body, "mac", &mac);
     fill_if_empty(&mut body, "port", &port);
     fill_if_empty(&mut body, "vid", &vid);
@@ -893,6 +901,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     Ok(LoginPrepared {
         intercept_url,
         portal_origin,
+        page_fields: fields,
         body,
         module,
         exponent,
@@ -1106,6 +1115,25 @@ pub fn submit_login(
         body.get("validcode").map(|c| !c.is_empty()).unwrap_or(false)
     );
     log_form("提交登录", &body);
+
+    // 和登录页原始字段逐项对比：把我们改动/新增的地方单独列出来
+    {
+        let mut changed: Vec<String> = Vec::new();
+        for (k, v) in &body {
+            let shown = if v.chars().count() > 40 {
+                format!("{}…({}字)", v.chars().take(40).collect::<String>(), v.chars().count())
+            } else {
+                v.clone()
+            };
+            match prepared.page_fields.get(k) {
+                Some(orig) if orig == v => {}
+                Some(orig) => changed.push(format!("{k}: {orig:?} -> {shown:?}")),
+                None => changed.push(format!("{k}: 新增 {shown:?}")),
+            }
+        }
+        changed.sort();
+        tracing::debug!("相对登录页改动 {} 处: {changed:?}", changed.len());
+    }
 
     let (status, text) = match post_auth(client, prepared, &body) {
         Ok(v) => v,
