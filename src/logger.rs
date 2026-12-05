@@ -25,13 +25,8 @@ impl Write for MemoryWriter {
     }
 }
 
-/// 日志目录（`%APPDATA%\SimpleLogin\logs`），拿不到用户目录时返回 `None`
-pub fn log_dir() -> Option<std::path::PathBuf> {
-    BaseDirs::new().map(|b| b.data_dir().join("SimpleLogin").join("logs"))
-}
-
 pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::WorkerGuard{
-    let log_dir = log_dir().expect("无法定位日志目录");
+    let log_dir = BaseDirs::new().unwrap().data_dir().join("SimpleLogin").join("logs");
 
     std::fs::create_dir_all(&log_dir).unwrap();
 

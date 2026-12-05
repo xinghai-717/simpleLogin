@@ -980,7 +980,12 @@ fn log_response(stage: u8, status: reqwest::StatusCode, text: &str) {
 /// 门户的错误提示藏在 body 深处，只截前 600 字全是 `<head>` 的 CSS/JS，
 /// 看不到任何有用信息——所以完整存一份，浏览器直接打开就能看。
 fn dump_response(stage: u8, text: &str) -> Option<std::path::PathBuf> {
-    let dir = crate::logger::log_dir()?;
+    // client 属于 lib crate，logger 模块只声明在 bin 里（`src/main.rs`），
+    // 这里不能写 crate::logger，CI 上单独编译 lib 会直接报 E0433
+    let dir = directories::BaseDirs::new()?
+        .data_dir()
+        .join("SimpleLogin")
+        .join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("login_stage{stage}.html"));
     let body = format!("<meta charset=\"utf-8\">\n{text}");
