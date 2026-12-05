@@ -919,6 +919,110 @@ fn failure_reason(title: &str, visible: &str) -> String {
     chars.iter().take(60).collect()
 }
 
+/// 提交一次认证请求：POST 到门户的 commonauth，返回状态码与已解码的正文
+fn post_auth(
+    client: &Client,
+    prepared: &LoginPrepared,
+    body: &HashMap<String, String>,
+) -> Result<(reqwest::StatusCode, String), String> {
+    let post_url = format!("{}{}", prepared.portal_origin, AUTH_PATH);
+    let resp = client
+        .post(&post_url)
+        .header("Referer", &prepared.intercept_url)
+        .header("Origin", &prepared.portal_origin)
+        .form(body)
+        .send()
+        .map_err(|e| format!("POST 登录失败: {e}"))?;
+
+    let ct = content_type_of(&resp);
+    let status = resp.status();
+    let bytes = resp.bytes().map_err(|e| format!("读取响应失败: {e}"))?;
+    Ok((status, decode_body(&bytes, ct.as_deref())))
+}
+
+/// 把要提交的表单写进 debug 日志：密码打码、超长值截断，
+/// 这样能和浏览器 F12 抓到的请求逐项对照，又不至于把日志撑爆
+fn log_form(tag: &str, body: &HashMap<String, String>) {
+    let mut pairs: Vec<(String, String)> = body
+        .iter()
+        .map(|(k, v)| {
+            let shown = if k == "password" {
+                "***".to_string()
+            } else if v.chars().count() > 96 {
+                let head: String = v.chars().take(96).collect();
+                format!("{head}…(共{}字)", v.chars().count())
+            } else {
+                v.clone()
+            };
+            (k.clone(), shown)
+        })
+        .collect();
+    pairs.sort_by(|a, b| a.0.cmp(&b.0));
+    tracing::debug!("{tag}表单 {} 项: {pairs:?}", pairs.len());
+}
+
+/// 记录一次认证响应：控制台只给可见文字，完整 HTML 另存到日志目录
+fn log_response(stage: u8, status: reqwest::StatusCode, text: &str) {
+    let visible = extract_visible_text(text);
+    let preview: String = visible.trim().chars().take(300).collect();
+    tracing::debug!(
+        "登录第{stage}跳响应 {status}：正文{}字，可见文字={}",
+        text.chars().count(),
+        if preview.is_empty() { "（无）".to_string() } else { preview }
+    );
+    if let Some(path) = dump_response(stage, text) {
+        tracing::debug!("登录第{stage}跳响应全文已保存: {}", path.display());
+    }
+}
+
+/// 响应全文落盘（`%APPDATA%\SimpleLogin\logs\login_stageN.html`，每次覆盖）
+///
+/// 门户的错误提示藏在 body 深处，只截前 600 字全是 `<head>` 的 CSS/JS，
+/// 看不到任何有用信息——所以完整存一份，浏览器直接打开就能看。
+fn dump_response(stage: u8, text: &str) -> Option<std::path::PathBuf> {
+    let dir = crate::logger::log_dir()?;
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("login_stage{stage}.html"));
+    let body = format!("<meta charset=\"utf-8\">\n{text}");
+    std::fs::write(&path, body.as_bytes()).ok()?;
+    Some(path)
+}
+
+/// 识别“认证中间页”：它不是登录表单（module 为空），却带 commonauth 和自动提交脚本
+///
+/// 返回下一跳要提交的表单（在原表单基础上用页面隐藏域覆盖）。
+fn second_stage_body(
+    html: &str,
+    base: &HashMap<String, String>,
+) -> Option<HashMap<String, String>> {
+    static AUTO_SUBMIT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?i)(document\.[A-Za-z0-9_$]+\.submit\s*\(|window\.location\.(href|replace)|location\.href\s*=\s*["'])"#,
+        )
+        .unwrap()
+    });
+
+    let fields = parse_hidden_fields(html);
+
+    // 登录页本身带非空 module，是“表单页”不是“中间页”
+    if fields.get("module").map(|m| !m.is_empty()).unwrap_or(false) {
+        return None;
+    }
+    if !html.contains("commonauth") || !AUTO_SUBMIT_RE.is_match(html) {
+        return None;
+    }
+
+    let mut body = base.clone();
+    for (k, v) in fields {
+        body.insert(k, v);
+    }
+    let kind = body.get("kind").cloned().unwrap_or_default();
+    if kind.is_empty() || kind.eq_ignore_ascii_case("preLogin") {
+        body.insert("kind".to_string(), "login".to_string());
+    }
+    Some(body)
+}
+
 /// 登录第二阶段：RSA 加密密码，连同验证码一起 POST
 ///
 /// `prepared` 必须来自 `prepare_login`，并用同一个 `Client` 提交，
@@ -947,38 +1051,34 @@ pub fn submit_login(
         }
     }
 
-    // POST
-    let post_url = format!("{}{}", prepared.portal_origin, AUTH_PATH);
-    {
-        let mut keys: Vec<&str> = body.keys().map(|k| k.as_str()).collect();
-        keys.sort();
-        tracing::debug!(
-            "提交登录：POST {post_url} 带验证码={} 字段={:?}",
-            body.get("validcode").map(|c| !c.is_empty()).unwrap_or(false),
-            keys
-        );
-    }
-    let resp = match client
-        .post(&post_url)
-        .header("Referer", &prepared.intercept_url)
-        .header("Origin", &prepared.portal_origin)
-        .form(&body)
-        .send()
-        {
-            Ok(r) => r,
-            Err(e) => return LoginResult::NetworkError(format!("POST 登录失败: {e}")),
-        };
-    let resp_ct = content_type_of(&resp);
-    let resp_status = resp.status();
-    let resp_bytes = match resp.bytes() {
-        Ok(b) => b,
-        Err(e) => return LoginResult::NetworkError(format!("读取响应失败: {e}")),
+    tracing::debug!(
+        "提交登录：POST {}{} 带验证码={}",
+        prepared.portal_origin,
+        AUTH_PATH,
+        body.get("validcode").map(|c| !c.is_empty()).unwrap_or(false)
+    );
+    log_form("提交登录", &body);
+
+    let (status, text) = match post_auth(client, prepared, &body) {
+        Ok(v) => v,
+        Err(e) => return LoginResult::NetworkError(e),
     };
-    let resp_text = decode_body(&resp_bytes, resp_ct.as_deref());
-    {
-        // 门户失败页里往往写明了原因（验证码错误 / 密码错误 / 欠费……），留一份现场
-        let snippet: String = resp_text.chars().take(600).collect();
-        tracing::debug!("登录响应 {}: {}", resp_status, snippet);
+    log_response(1, status, &text);
+
+    // 有些版本的门户把认证拆成两跳：preLogin 只校验密码，返回一张只有隐藏域和
+    // 自动提交脚本的中间页，真正上线是它带出来的第二次 POST（kind=login）。
+    // 以前拿到第一跳就判成败，于是出现“密码明明对，状态却仍是离线”。
+    let mut resp_text = text;
+    if let Some(next_body) = second_stage_body(&resp_text, &body) {
+        tracing::info!("认证返回中间页，按二次提交继续（沿用同一会话，不重新取登录页）");
+        log_form("二次提交", &next_body);
+        match post_auth(client, prepared, &next_body) {
+            Ok((s, t)) => {
+                log_response(2, s, &t);
+                resp_text = t;
+            }
+            Err(e) => return LoginResult::NetworkError(format!("二次提交失败: {e}")),
+        }
     }
     let visible = extract_visible_text(&resp_text);
 
@@ -1007,6 +1107,8 @@ pub fn submit_login(
         let k_lower = k.to_lowercase();
         visible.to_lowercase().contains(&k_lower) || title.to_lowercase().contains(&k_lower)
     });
+
+    tracing::debug!("登录判定：title={title:?} 判成功={ok} 命中失败词={has_bad}");
 
     if ok && !has_bad {
         let online_fields = parse_hidden_fields(&resp_text);
