@@ -4,17 +4,18 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 
 rem ============================================================
-rem  SimpleLogin 一键发布：升版本 -> release 构建 -> 签名清单 -> 整理 dist
-rem  用法：release.bat 1.9.10
-rem        或直接双击，交互输入版本号
-rem  产物：dist\simplelogin.exe 与 dist\last.json，上传这两个文件即可
+rem  SimpleLogin release script
+rem  usage: release.bat 1.9.10   (or double click and type version)
+rem  output: dist\simplelogin.exe + dist\last.json (upload both)
 rem
-rem  注意：所有 PowerShell 逻辑都放在 tools\*.ps1 里用 -File 调用。
-rem  之前把整段脚本塞进 -Command "..." 的引号里，cmd 处理超长行时会把
-rem  命令行拆坏（症状就是 'in.exe' / '-Command' is not recognized）。
+rem  IMPORTANT: keep this file ASCII-only, UTF-8 without BOM, CRLF.
+rem  Chinese text in a .bat breaks cmd's line parser: after chcp 65001 the
+rem  file offset drifts on multibyte lines and cmd starts executing the
+rem  tail of comment lines. That is where 'in.exe' / '-Command' came from.
+rem  All PowerShell work lives in tools\*.ps1, called with -File.
 rem ============================================================
 
-rem ---- 工具路径（找不到时回落到 PATH）----
+rem ---- tool paths (fallback to PATH) ----
 set "CARGO=D:\Rust\.cargo\bin\cargo.exe"
 if not exist "%CARGO%" set "CARGO=cargo"
 
@@ -25,81 +26,81 @@ if exist "%SHIPUP%" goto :shipup_ready
 set "SHIPUP=shipup-cli"
 :shipup_ready
 
-rem ---- 记录当前版本，失败时回滚 ----
+rem ---- remember current version for rollback ----
 set "ORIGINAL="
 for /f "tokens=3" %%v in ('findstr /r /c:"^version = " Cargo.toml') do if not defined ORIGINAL set "ORIGINAL=%%~v"
 if not defined ORIGINAL goto :no_version_field
-echo 当前版本: %ORIGINAL%
+echo Current version: %ORIGINAL%
 
-rem ---- 版本号 ----
+rem ---- target version ----
 set "VERSION=%~1"
-if "%VERSION%"=="" set /p "VERSION=请输入新版本号: "
+if "%VERSION%"=="" set /p "VERSION=New version (x.y.z): "
 if "%VERSION%"=="" goto :bad_version
 
 echo.
-echo [1/5] 写入版本号
+echo [1/5] set version
 powershell -NoProfile -ExecutionPolicy Bypass -File "tools\set-version.ps1" "%VERSION%"
 if errorlevel 1 goto :bad_version
 
-echo [2/5] 构建 release
+echo [2/5] cargo build --release
 "%CARGO%" build --release --bin simple_login
 if errorlevel 1 goto :build_failed
 
-echo [3/5] 签名并生成清单
+echo [3/5] sign and write manifest
 if not exist dist mkdir dist
 "%SHIPUP%" release --version "%VERSION%" --target x86_64-pc-windows-msvc --package "target\release\simple_login.exe" --url "https://simplelogin.wrh6.qzz.io/simplelogin.exe" --package-type binary --key "keys\ed25519.key" --notes "SimpleLogin %VERSION%" --manifest "dist\last.json"
 if errorlevel 1 goto :sign_failed
 
-echo [4/5] 整理发布文件
+echo [4/5] arrange publish files
 copy /y "target\release\simple_login.exe" "dist\simplelogin.exe" >nul
 if errorlevel 1 goto :copy_failed
 copy /y "dist\last.json" "latest.json" >nul
 
-echo [5/5] 校验清单与文件是否一致
+echo [5/5] verify manifest against exe
 powershell -NoProfile -ExecutionPolicy Bypass -File "tools\verify-manifest.ps1"
 if errorlevel 1 goto :verify_failed
 
 echo.
 echo ============================================================
-echo  发布包已就绪：版本 %VERSION%
-echo    dist\simplelogin.exe   -^> 上传为站点根目录的 simplelogin.exe
-echo    dist\last.json         -^> 上传为站点根目录的 last.json
-echo  仓库根的 latest.json 已同步（可直接提交）
+echo  ready: version %VERSION%
+echo    dist\simplelogin.exe  -^> upload as /simplelogin.exe
+echo    dist\last.json        -^> upload as /last.json
+echo  latest.json in repo root is synced (can be committed)
 echo ============================================================
 goto :success
 
-rem ============ 失败分支：回滚版本号 ============
+rem ============ failure branches: rollback version ============
 :bad_version
-echo [错误] 版本号必须形如 1.9.10（三段数字，不带 v）
+echo [ERROR] version must look like 1.9.10 (three numbers, no leading v)
 goto :rollback
 
 :build_failed
-echo [错误] release 构建失败
+echo [ERROR] release build failed
 goto :rollback
 
 :sign_failed
-echo [错误] shipup-cli 签名/生成清单失败
+echo [ERROR] shipup-cli sign / manifest failed
 goto :rollback
 
 :copy_failed
-echo [错误] 复制发布文件失败
+echo [ERROR] copy publish files failed
 goto :rollback
 
 :verify_failed
-echo [错误] 清单校验失败，保留现场供排查
+echo [ERROR] manifest verification failed, files kept for debugging
 goto :rollback
 
 :rollback
 if defined ORIGINAL powershell -NoProfile -ExecutionPolicy Bypass -File "tools\set-version.ps1" "%ORIGINAL%" >nul
-echo 已把 Cargo.toml 版本回滚为 %ORIGINAL%
+echo Cargo.toml version rolled back to %ORIGINAL%
 goto :failed
 
-rem ============ 参数错误 ============
+rem ============ bad config ============
 :no_version_field
-echo [错误] Cargo.toml 里找不到 version 字段
+echo [ERROR] no version field found in Cargo.toml
 goto :failed
 
-rem ============ 结束 ============
+rem ============ exit ============
 :success
 endlocal
 exit /b 0
