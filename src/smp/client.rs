@@ -755,7 +755,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         Ok(v) => v,
         Err(e) => return Err(LoginResult::NetworkError(format!("GET 登录页失败: {e}"))),
     };
-    tracing::debug!(
+    tracing::info!(
         "登录准备：拦截地址={intercept_url} 门户={portal_origin} 登录页={page_url} 解析字段数={}",
         fields.len()
     );
@@ -1002,13 +1002,13 @@ fn log_form(tag: &str, body: &HashMap<String, String>) {
 fn log_response(stage: u8, status: reqwest::StatusCode, text: &str) {
     let visible = extract_visible_text(text);
     let preview: String = visible.trim().chars().take(300).collect();
-    tracing::debug!(
+    tracing::info!(
         "登录第{stage}跳响应 {status}：正文{}字，可见文字={}",
         text.chars().count(),
         if preview.is_empty() { "（无）".to_string() } else { preview }
     );
     if let Some(path) = dump_response(stage, text) {
-        tracing::debug!("登录第{stage}跳响应全文已保存: {}", path.display());
+        tracing::info!("登录第{stage}跳响应全文已保存: {}", path.display());
     }
 }
 
@@ -1038,7 +1038,7 @@ fn network_online() -> bool {
     match get_intercept_url() {
         Ok(None) => true,
         Ok(Some(url)) => {
-            tracing::debug!("登录后探针仍被拦截: {url}");
+            tracing::info!("登录后探针仍被拦截: {url}");
             false
         }
         Err(e) => {
@@ -1105,7 +1105,7 @@ pub fn submit_login(
     // 加密密码
     let secret = build_secret(password, secret_format, &prepared.mac, &prepared.user_ip);
     let cipher = rsa_encrypt(&secret, &prepared.exponent, &prepared.module);
-    tracing::debug!(
+    tracing::info!(
         "密码明文长度={} 格式={secret_format:?} 密文长度={} 密文前缀={}",
         secret.len(),
         cipher.len(),
@@ -1121,7 +1121,7 @@ pub fn submit_login(
         }
     }
 
-    tracing::debug!(
+    tracing::info!(
         "提交登录：POST {}{} 带验证码={}",
         prepared.portal_origin,
         AUTH_PATH,
@@ -1145,7 +1145,7 @@ pub fn submit_login(
             }
         }
         changed.sort();
-        tracing::debug!("相对登录页改动 {} 处: {changed:?}", changed.len());
+        tracing::info!("相对登录页改动 {} 处: {changed:?}", changed.len());
     }
 
     let (status, text) = match post_auth(client, prepared, &body) {
@@ -1203,7 +1203,7 @@ pub fn submit_login(
     });
 
     // 最终判据：网络放行优先，其次才看页面是否自称成功
-    tracing::debug!(
+    tracing::info!(
         "登录判定：title={title:?} 页面自称成功={ok} 命中失败词={has_bad} 网络已放行={online}"
     );
 
