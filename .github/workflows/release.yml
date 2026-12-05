@@ -4,10 +4,13 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,10 +43,15 @@ jobs:
           Copy-Item -LiteralPath "target\release\simple_login.exe" -Destination "dist\simplelogin.exe" -Force
           $hash = (Get-FileHash -LiteralPath "dist\simplelogin.exe" -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item "dist\simplelogin.exe").Length
-          Set-Content -LiteralPath "dist\SHA256.txt" -Value ("sha256:" + $hash + "  simplelogin.exe  size=" + $size) -Encoding utf8
-          $ver = (Select-String -Path "Cargo.toml" -Pattern '^version = ').Line
+          $ver = ((Select-String -Path "Cargo.toml" -Pattern '^version = ').Line -split '"')[1]
+          $lines = @(
+            "profile: release"
+            "version: $ver"
+            "tag: ${{ github.ref_name }}"
+            "sha256: $hash  simplelogin.exe  size=$size"
+          )
+          Set-Content -LiteralPath "dist\SHA256.txt" -Value $lines -Encoding utf8
           Get-Content "dist\SHA256.txt"
-          "版本: $ver"
 
       - name: 创建 GitHub Release
         uses: softprops/action-gh-release@v2
