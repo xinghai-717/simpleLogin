@@ -6,8 +6,8 @@
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "GNoMbJD1NuZ/u8OEDAQMoImiswhzsxB+GZlI6xQpMEteFBI23qEMmNYt1fYCUP2isEdXju08EW8PobIWCMEWAA==",
-      "checksum": "sha256:82bd17fc6816c83f42f33e1a6fc510644e5a6c38403601f9d671e6e863be74d0",
+      "signature": "SGbguMnEbG6hdQXWxluhhuzOM+b8J3VIpRWpZCQKkY4vqHpWT4QYxwiUc9Z+wuWaQcJc732VUjuBrp1HZdF7DA==",
+      "checksum": "sha256:fbc92078f47cbdfe47d371d0625ca42252d3d6eff9696b64955bdead57a9f8c4",
       "package_type": "binary",
       "size": 36113408
     }
