@@ -16,6 +16,10 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# 往 ci-latest 预发布里覆盖产物，需要写权限
+permissions:
+  contents: write
+
 jobs:
   windows-debug:
     name: Windows x86_64-pc-windows-msvc (debug)
@@ -68,3 +72,20 @@ jobs:
             dist/SHA256.txt
           if-no-files-found: error
           retention-days: 14
+
+      # 绕开 artifact 的下载鉴权：固定 tag 的预发布，assets 用普通 URL 就能拿，
+      # 本地 tools\fetch-ci.ps1 靠它比对哈希后自动更新 dist
+      - name: 覆盖 ci-latest 预发布
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          gh release view ci-latest *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create ci-latest --prerelease --title "CI 最新构建" --notes "master 每次推送的 debug 产物，仅供自测，不是正式版本。"
+            if ($LASTEXITCODE -ne 0) { throw "创建预发布失败" }
+          }
+          gh release upload ci-latest dist/simplelogin_debug.exe dist/SHA256.txt --clobber
+          if ($LASTEXITCODE -ne 0) { throw "上传资产失败" }
