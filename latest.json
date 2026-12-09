@@ -1,15 +1,15 @@
 {
-  "version": "2.1.1",
+  "version": "2.2.0",
   "force_update": false,
-  "pub_date": "2026-12-09T15:02:57Z",
-  "notes": "## SimpleLogin 2.1.1\n\n这一版只修一个问题：下线之后界面卡在「状态获取失败」，既显示不了离线，也点不了上线。\n\n### 修复\n\n- **状态判定不再误判成失败**：网关对公网探针整段静默丢包时（`generate_204` 和 `connecttest.txt` 一个字节都收不到），只要门户还能回 HTTP 响应（404 也算），说明网通、只是出不去，按离线处理\n- **自动重连不会永久停摆**：连续失败 5 次挂起后，冷却 60 秒自动再试一轮，网关恢复就能自己连上；需要输验证码的仍等手动登录\n- **兜底探测用缓存门户地址**：优先用上次登录成功记下的 `portal_origin`，不再死认默认的 `192.168.8.206`",
+  "pub_date": "2026-12-09T15:57:22Z",
+  "notes": "## SimpleLogin 2.2.0\n\n### 新增\n\n- **开机自启可最小化到托盘**：设置里「开机时自动打开」下面多了一个子选项，默认勾选。开机启动时只留托盘图标、不弹窗口，点托盘图标再拉出主界面；手动双击启动不受影响，照旧显示窗口\n\n### 说明\n\n- 这项只对开机自启生效：自启动注册项带了 `--autostart` 参数，程序据此判断是不是被系统拉起来的\n- 配置项存在 `smp.toml` 的 `minimize_on_autostart`，旧配置读进来默认开启",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "TityI3aODyq0Eg6Q2qRFLQgjI82vzfQxbFIxUE/DuvHn+MNA4xwIcWOPN7KsP5+OBeUNIpH3v5D4dPy+rO3dBg==",
-      "checksum": "sha256:b9a2193788428724d1e5cb9143322ed1894a165ec716cb87feefd431ac102a83",
+      "signature": "cUxzlI7I6SK6gc/cB1MCqnqPrG4v1eWGfyuWYOlzftJ2imOmkWLBrxWAOtpN/AuIh8GqRyTytiazPMpzITAwCA==",
+      "checksum": "sha256:7c6e4382ccbfc049f44566ca38508eebd2e0c236923bc8df2ad53f87144e0f8b",
       "package_type": "binary",
-      "size": 36096000
+      "size": 36113920
     }
   }
 }
