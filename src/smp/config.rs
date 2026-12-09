@@ -23,6 +23,13 @@ pub struct SmpConfig {
     pub memory_refresh_interval_ms: u64,
     /// 网络状态刷新时间间隔
     pub network_refresh_interval_ms: u64,
+    /// 开机自启时不弹主窗口，直接缩到托盘。手动双击启动不受影响。
+    #[serde(default = "default_true")]
+    pub minimize_on_autostart: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for SmpConfig {
@@ -37,6 +44,7 @@ impl Default for SmpConfig {
             display_names: HashMap::new(),
             memory_refresh_interval_ms: 500,
             network_refresh_interval_ms: 5000,
+            minimize_on_autostart: true,
         }
     }
 }

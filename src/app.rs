@@ -27,6 +27,8 @@ pub struct MyApp {
     tray_app: Arc<TrayApp>,
     /// 窗口是否可见
     is_window_visible: bool,
+    /// 本次是开机自启拉起来的，且用户要求缩到托盘
+    start_minimized: bool,
     /// 是否正在退出
     is_quitting: bool,
     /// 系统信息
@@ -112,9 +114,18 @@ impl MyApp {
         let status = if config.auto_login { "开启" } else { "关闭" };
         tray_app.auto_login_status_item.set_text(format!("守护状态: {}", status));
 
+        // 开机自启 + 用户勾了"最小化到托盘"：这一轮干脆不显示窗口，
+        // 只留托盘图标。手动双击启动没有 --autostart，不受影响。
+        let start_minimized =
+            crate::autostart::launched_by_autostart() && config.minimize_on_autostart;
+        if start_minimized {
+            tracing::info!("开机自启：本次启动直接缩到托盘");
+        }
+
         Self {
             tray_app,
-            is_window_visible: true,
+            is_window_visible: !start_minimized,
+            start_minimized,
             is_quitting: false,
             sys,
             pid,
@@ -127,7 +138,7 @@ impl MyApp {
             current_page: Page::default(),
             home: HomePage::new(config.portal_origin.clone()),
             account: AccountPage::new(&config),
-            settings: SettingsPage::new(config.auto_login),
+            settings: SettingsPage::new(config.auto_login, config.minimize_on_autostart),
             log: LogPage::default(),
             about: AboutPage::default(),
             log_buffer,
@@ -210,7 +221,7 @@ impl eframe::App for MyApp {
             self.last_auto_login = self.smp_config.auto_login;
         }
 
-        if ctx.cumulative_pass_nr() == 1 {
+        if ctx.cumulative_pass_nr() == 1 && !self.start_minimized {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
         let resolved = self.app_theme.get_theme(ctx);

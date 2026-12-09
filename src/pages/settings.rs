@@ -7,13 +7,15 @@ use crate::widgets::{ToastLevel, ToastManager};
 
 pub struct SettingsPage {
     autostart_enabled: bool,
+    minimize_on_autostart: bool,
     auto_login_enabled: bool,
 }
 
 impl SettingsPage {
-    pub fn new(auto_login_enabled: bool) -> Self {
+    pub fn new(auto_login_enabled: bool, minimize_on_autostart: bool) -> Self {
         Self {
             autostart_enabled: autostart::is_autostart_enabled().unwrap_or(false),
+            minimize_on_autostart,
             auto_login_enabled,
         }
     }
@@ -66,6 +68,34 @@ impl SettingsPage {
                 }
             }
         }
+
+        // 开机自启的子选项：只有开了自启才有意义
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.add_enabled_ui(self.autostart_enabled, |ui| {
+                if ui
+                    .checkbox(&mut self.minimize_on_autostart, "开机自启动时最小化到托盘")
+                    .changed()
+                {
+                    smp_config.minimize_on_autostart = self.minimize_on_autostart;
+                    match save_config(smp_config) {
+                        Ok(_) => {
+                            let msg = if self.minimize_on_autostart {
+                                "开机自启将最小化到托盘"
+                            } else {
+                                "开机自启将正常显示窗口"
+                            };
+                            toast_manager.push(ToastLevel::Success, msg);
+                        }
+                        Err(e) => {
+                            toast_manager.push(ToastLevel::Error, "保存设置失败");
+                            self.minimize_on_autostart = !self.minimize_on_autostart;
+                            error!("自启动托盘选项保存失败: {}", e);
+                        }
+                    }
+                }
+            });
+        });
 
         if ui.checkbox(&mut self.auto_login_enabled, "状态守护").changed() {
             smp_config.auto_login = self.auto_login_enabled;
