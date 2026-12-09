@@ -221,7 +221,12 @@ impl eframe::App for MyApp {
             self.last_auto_login = self.smp_config.auto_login;
         }
 
-        if ctx.cumulative_pass_nr() == 1 && !self.start_minimized {
+        // eframe 画完第一帧会无条件把窗口显示出来（native/epi_integration.rs 的
+        // post_rendering 里有 window.set_visible(true)），所以开机自启要缩托盘时
+        // 光"不主动显示"没用：头几帧得明确发 Visible(false) 把它按回去。
+        if self.start_minimized && !self.is_window_visible && ctx.cumulative_pass_nr() <= 4 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        } else if ctx.cumulative_pass_nr() == 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
         let resolved = self.app_theme.get_theme(ctx);
