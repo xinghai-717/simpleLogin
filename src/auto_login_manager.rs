@@ -4,6 +4,13 @@ use reqwest::blocking::Client;
 use simple_login::smp::{do_login, LoginResult, LoginParams};
 use crate::smp::SmpConfig;
 
+/// 挂起这么久之后自动放行一轮重试
+///
+/// 网关偶尔会整段静默丢包，公网探针拿不到任何响应，这时候重试必然失败、
+/// 很快就把次数耗尽；但等网关恢复后它是会重新给跳转页的，所以不能真的
+/// 永久放弃，否则用户只能手动点上线。
+const SUSPEND_RETRY_COOLDOWN: u64 = 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoLoginState {
     /// 空闲状态：在线，静静等待下一次掉线
@@ -31,6 +38,8 @@ pub struct AutoLoginManager {
     result_rx: Option<Receiver<LoginResult>>,
     /// 本轮连续失败是否已经提醒过，避免同一个失败周期反复弹提示
     exhausted_reported: bool,
+    /// 因为要输验证码而挂起：这种只能人来处理，不要自动放行
+    suspended_for_captcha: bool,
 }
 
 impl AutoLoginManager {
@@ -41,6 +50,7 @@ impl AutoLoginManager {
             try_login_attempts: 0,
             result_rx: None,
             exhausted_reported: false,
+            suspended_for_captcha: false,
         }
     }
 
@@ -51,6 +61,7 @@ impl AutoLoginManager {
         self.last_auto_login_attempt = Instant::now();
         self.result_rx = None;
         self.exhausted_reported = false;
+        self.suspended_for_captcha = false;
     }
 
     pub fn tick(
@@ -74,6 +85,7 @@ impl AutoLoginManager {
             }
             self.try_login_attempts = 0;
             self.exhausted_reported = false;
+            self.suspended_for_captcha = false;
             // 刷新计时器，防止刚掉线时因为计时器太旧而立刻发起请求
             self.last_auto_login_attempt = Instant::now();
             return events;
@@ -156,6 +168,7 @@ impl AutoLoginManager {
                                     // 验证码只能人来填，重试多少次都没用，直接挂起等手动登录
                                     self.try_login_attempts = 5;
                                     self.state = AutoLoginState::Suspended;
+                                    self.suspended_for_captcha = true;
                                     self.exhausted_reported = true;
                                     events.push(AutoLoginEvent::ReconnectFailed(message));
                                 }
@@ -183,7 +196,17 @@ impl AutoLoginManager {
                 }
             }
 
-            AutoLoginState::Suspended => {}
+            AutoLoginState::Suspended => {
+                // 因验证码挂起的只能等用户手动登录；其他原因挂起就冷却一轮再试，
+                // 免得网关恢复之后还一直干等着
+                if !self.suspended_for_captcha
+                    && self.last_auto_login_attempt.elapsed().as_secs() >= SUSPEND_RETRY_COOLDOWN
+                {
+                    self.state = AutoLoginState::Idle;
+                    self.try_login_attempts = 0;
+                    self.last_auto_login_attempt = Instant::now();
+                }
+            }
         }
         events
     }

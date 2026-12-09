@@ -438,6 +438,8 @@ impl AuthStatus {
 /// 网络里（hyper 报 `IncompleteMessage`）基本不可用，门户直连才是稳定判据。
 pub fn do_status(portal_origin: Option<&str>) -> AuthStatus {
     let client = make_probe_client();
+    // 兜底用的门户地址：优先登录时缓存下来的那个
+    let fallback = portal_origin.unwrap_or(DEFAULT_PORTAL);
 
     // 1) 有缓存门户地址就直接打门户
     if let Some(origin) = portal_origin {
@@ -464,15 +466,22 @@ pub fn do_status(portal_origin: Option<&str>) -> AuthStatus {
             AuthStatus::Online
         }
         Err(e) => {
-            // 3) 裸探测也不通时，再试一次默认门户地址
-            match probe_portal(&client, DEFAULT_PORTAL) {
+            // 3) 公网探针一个字节都没收到，再看门户还活着没有
+            match probe_portal(&client, fallback) {
                 Ok(Some(s)) => {
-                    tracing::debug!("状态判定：默认门户直探 {DEFAULT_PORTAL} -> {s:?}");
+                    tracing::debug!("状态判定：门户直探 {fallback} -> {s:?}");
                     s
                 }
-                Ok(None) => AuthStatus::Failed(format!(
-                    "{e}；默认门户 {DEFAULT_PORTAL} 也没有判据"
-                )),
+                // 门户能回 HTTP（404 也算）说明网是通的，只是出不去，也就是未认证。
+                // 以前这里报 Failed，界面就卡在「状态获取失败」：既显示不了离线，
+                // 也点不了上线，守护也没法自动重连。
+                Ok(None) => {
+                    // 这条每轮轮询都会走一次，用 debug：界面上已经显示离线了
+                    tracing::debug!(
+                        "状态判定：公网探针全部无响应、门户 {fallback} 可达，判为离线"
+                    );
+                    AuthStatus::Offline { intercept_url: fallback.to_string() }
+                }
                 Err(pe) => AuthStatus::Failed(format!("{e}；门户直探失败: {pe}")),
             }
         }
