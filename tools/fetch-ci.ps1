@@ -6,7 +6,7 @@
     CI 每次往 master 推送都会覆盖仓库里 ci-latest 这个预发布，脚本只认它：
     先取附带的 SHA256.txt，和本地已有文件比哈希，不一样才真的下载。
 
-    下载用 curl 分段并发拉（默认 16 段，-Parallel 可调），最后拼成一个文件再
+    下载用 curl 分段并发拉（默认 64 段，-Parallel 可调），最后拼成一个文件再
     校哈希。不走幽灵下载器：它的 aria2 兼容接口会把任务变成"新建下载"对话框，
     没人点就一直挂着。
 
@@ -24,7 +24,7 @@ param(
     [string]$Tag = 'ci-latest',
     [string]$OutDir = 'dist',
     [string]$Name = 'simplelogin_debug.exe',
-    [int]$Parallel = 16,
+    [int]$Parallel = 64,
     [switch]$Watch,
     [int]$IntervalSec = 30
 )
@@ -83,7 +83,7 @@ function Download-WithCurl([string]$Url, [string]$Dest, [int64]$ExpectSize) {
     Remove-Item -LiteralPath $partDir -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $partDir | Out-Null
 
-    $count = [Math]::Max(1, [Math]::Min($Parallel, 32))
+    $count = [Math]::Max(1, [Math]::Min($Parallel, 64))
     $chunk = [int64][Math]::Ceiling($ExpectSize / $count)
     $parts = @()
     for ($i = 0; $i -lt $count; $i++) {
