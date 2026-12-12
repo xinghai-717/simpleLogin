@@ -25,6 +25,11 @@ const AUTH_PATH: &str = "/smp/commonauth";
 /// `/smp/null` 那种框架页，解析不出任何字段。
 const PORTAL_PATH: &str = "/smp/portal";
 
+/// 内嵌的默认认证地址：探针拿不到拦截入口时直接用它（带完整 query 参数的那条）。
+/// 留空表示没有内置值，此时退回 `{门户根}/smp/portal`。
+/// 想换学校/换网段时改这里，或者在 smp.toml 里写 `auth_url` 覆盖，不必重新编译。
+pub const DEFAULT_AUTH_URL: &str = "";
+
 /// 依次尝试的探测地址：第一个是 Android 系 204 探针，其余作为网络差异下的兜底
 const PROBE_URLS: &[&str] = &[
     "http://connect.rom.miui.com/generate_204",
@@ -535,6 +540,8 @@ pub struct LoginParams {
     pub portal_origin: Option<String>,
     /// 上次登录成功时缓存的认证参数，登录页拿不到表单时兜底
     pub auth_cache: Option<HashMap<String, String>>,
+    /// 手填的默认认证地址（smp.toml 的 auth_url），优先于内嵌常量
+    pub default_auth_url: Option<String>,
 }
 
 /// 按响应头 / 内容猜测字符集解码。
@@ -763,13 +770,27 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         Ok(None) => return Err(LoginResult::AlreadyOnline),
         Ok(Some(url)) => url,
         Err(e) => {
-            // 公网探针被中间设备改写/掐断时，直接用缓存的门户地址作为认证入口
-            let origin = params
-                .portal_origin
+            // 探针被中间设备吞掉/掐断时，先试内置的默认认证地址（带完整参数的那条），
+            // 再退回门户根地址拼 /smp/portal
+            let builtin = params
+                .default_auth_url
                 .clone()
-                .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
-            tracing::warn!("公网探针不可用（{e}），改用门户地址直连: {origin}");
-            format!("{origin}{PORTAL_PATH}")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| Some(DEFAULT_AUTH_URL.to_string()).filter(|s| !s.is_empty()));
+            match builtin {
+                Some(url) => {
+                    tracing::warn!("公网探针不可用（{e}），改用内置默认认证地址: {url}");
+                    url
+                }
+                None => {
+                    let origin = params
+                        .portal_origin
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
+                    tracing::warn!("公网探针不可用（{e}），改用门户地址直连: {origin}");
+                    format!("{origin}{PORTAL_PATH}")
+                }
+            }
         }
     };
 

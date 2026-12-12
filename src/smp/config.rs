@@ -19,6 +19,10 @@ pub struct SmpConfig {
     /// 不必再从门户 HTML 里解析。
     #[serde(default)]
     pub auth_cache: Option<HashMap<String, String>>,
+    /// 手填的默认认证地址（完整 URL，带 query 参数）。填了就不靠探针，
+    /// 探针失灵时直接用它登录。
+    #[serde(default)]
+    pub auth_url: Option<String>,
     pub auto_login: bool,
     /// 账号的保存名称（备注名）。只用于界面展示和帮助记忆，不参与登录，
     /// 也不影响凭据条目，键是真实账号名。
@@ -46,6 +50,7 @@ impl Default for SmpConfig {
             online_fields: None,
             portal_origin: None,
             auth_cache: None,
+            auth_url: None,
             auto_login: true,
             display_names: HashMap::new(),
             memory_refresh_interval_ms: 500,

@@ -123,6 +123,7 @@ impl AutoLoginManager {
                         secret_format: config.secret_format.clone(),
                         portal_origin: config.portal_origin.clone(),
                         auth_cache: config.auth_cache.clone(),
+                        default_auth_url: config.auth_url.clone(),
                     };
                     let (tx, rx) = channel();
                     self.result_rx = Some(rx);

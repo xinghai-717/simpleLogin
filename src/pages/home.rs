@@ -209,6 +209,7 @@ impl HomePage {
                     secret_format: smp_config.secret_format.clone(),
                     portal_origin: smp_config.portal_origin.clone(),
                     auth_cache: smp_config.auth_cache.clone(),
+                    default_auth_url: smp_config.auth_url.clone(),
                 };
 
                 // 克隆配置 (do_logout 需要)
