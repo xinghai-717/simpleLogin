@@ -67,10 +67,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          # Release 正文就用这个版本的更新日志，和客户端弹的更新说明同一份
+          body_path: tools/release-notes/${{ env.VERSION }}.md
           files: |
             dist/simplelogin.exe
             dist/SHA256.txt
-          generate_release_notes: true
           fail_on_unmatched_files: true
 
       - name: 安装 shipup-cli
