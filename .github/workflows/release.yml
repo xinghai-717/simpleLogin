@@ -134,10 +134,17 @@ jobs:
       - name: 提交更新清单
         shell: pwsh
         run: |
-          Copy-Item -LiteralPath "dist\last.json" -Destination "latest.json" -Force
+          # checkout 落在 tag 上（detached HEAD），直接 push 会被 master 拒绝，
+          # 所以先记下清单内容，把工作区挪回 origin/master 再把清单写回去。
+          $manifest = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'dist\last.json'))
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add latest.json dist/last.json
+          git fetch origin master
+          if ($LASTEXITCODE -ne 0) { throw "拉取 master 失败" }
+          git reset --hard origin/master
+          if ($LASTEXITCODE -ne 0) { throw "切回 master 失败" }
+          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'latest.json'), $manifest)
+          git add latest.json
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) {
             Write-Host "清单没有变化，跳过提交"
