@@ -25,10 +25,26 @@ const AUTH_PATH: &str = "/smp/commonauth";
 /// `/smp/null` 那种框架页，解析不出任何字段。
 const PORTAL_PATH: &str = "/smp/portal";
 
-/// 内嵌的默认认证地址：探针拿不到拦截入口时直接用它（带完整 query 参数的那条）。
-/// 留空表示没有内置值，此时退回 `{门户根}/smp/portal`。
+/// 内嵌的默认认证地址：探针拿不到拦截入口时直接用它。
+/// 用登录页路径而不是 POST 接口，GET 它才能拿到 JSESSIONID 会话。
 /// 想换学校/换网段时改这里，或者在 smp.toml 里写 `auth_url` 覆盖，不必重新编译。
-pub const DEFAULT_AUTH_URL: &str = "";
+pub const DEFAULT_AUTH_URL: &str = "http://192.168.8.206:80/smp/commonauth";
+
+/// 内嵌的门户常量：探针和登录页都拿不到表单时，用它们把提交体拼起来。
+/// 值是 2026-12 在 192.168.8.206 这套网络实测抓到的；换校区要同步更新。
+pub const DEFAULT_AUTH_FIELDS: &[(&str, &str)] = &[
+    ("nasIp", "192.168.8.201"),
+    ("port", "7"),
+    ("vid", "0"),
+    ("exponent", "10001"),
+    (
+        "module",
+        "be0e53baf79fe012c653ca40ded4a1dd89b97f7c13542b061cab04d1ec4fbc25\
+         f16ceb231b179db5198b14a2fa477c8db3d1fe84114e442c5e2d5ba38fb8f62d\
+         2015a98ea133d876dd3b78abd9f594660f10a44df19fd7b32c4575bca875de8d\
+         d383b5c627de1c1af74cdd5f294bacded7d6f08d897d7c2a58cb8af37450ef37",
+    ),
+];
 
 /// 依次尝试的探测地址：第一个是 Android 系 204 探针，其余作为网络差异下的兜底
 const PROBE_URLS: &[&str] = &[
@@ -826,11 +842,19 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     //    网关吞掉探针正文、门户只回框架页时，这些值是唯一还能用的线索。
     let cached = params.auth_cache.clone().unwrap_or_default();
     let cached_of = |key: &str| cached.get(key).cloned().filter(|s| !s.is_empty());
+    let builtin_of = |key: &str| {
+        DEFAULT_AUTH_FIELDS
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| (*v).to_string())
+    };
+    // 取值顺序：页面 > 上次登录成功缓存 > 内嵌常量
     let pick = |page: &HashMap<String, String>, key: &str| {
         page.get(key)
             .cloned()
             .filter(|s| !s.is_empty())
             .or_else(|| cached_of(key))
+            .or_else(|| builtin_of(key))
     };
 
     let nas_ip = pick(&fields, "nasIp").unwrap_or_default();
@@ -840,7 +864,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     let module = match pick(&fields, "module") {
         Some(m) => {
             if !fields.get("module").map(|v| !v.is_empty()).unwrap_or(false) {
-                tracing::warn!("登录页没有 module，改用上次登录成功时缓存的认证参数");
+                tracing::warn!("登录页没有 module，改用缓存/内嵌的认证参数继续");
             }
             m
         }
