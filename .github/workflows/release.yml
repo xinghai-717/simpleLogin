@@ -4,6 +4,11 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "重新发布的 tag（如 v2.2.1）"
+        required: true
 
 permissions:
   contents: write
@@ -14,14 +19,18 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  EXE_URL: https://simplelogin.wrh6.qzz.io/simplelogin.exe
 
 jobs:
   release:
-    name: 构建并发布 Release
+    name: 构建、签名并发布
     runs-on: windows-latest
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
 
       - name: 安装 Rust
         uses: dtolnay/rust-toolchain@stable
@@ -44,10 +53,11 @@ jobs:
           $hash = (Get-FileHash -LiteralPath "dist\simplelogin.exe" -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item "dist\simplelogin.exe").Length
           $ver = ((Select-String -Path "Cargo.toml" -Pattern '^version = ').Line -split '"')[1]
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $lines = @(
             "profile: release"
             "version: $ver"
-            "tag: ${{ github.ref_name }}"
+            "tag: ${{ inputs.tag || github.ref_name }}"
             "sha256: $hash  simplelogin.exe  size=$size"
           )
           Set-Content -LiteralPath "dist\SHA256.txt" -Value $lines -Encoding utf8
@@ -56,8 +66,54 @@ jobs:
       - name: 创建 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: |
             dist/simplelogin.exe
             dist/SHA256.txt
           generate_release_notes: true
           fail_on_unmatched_files: true
+
+      - name: 安装 shipup-cli
+        run: cargo install shipup-cli --version 0.5.1
+
+      - name: 写入签名私钥
+        shell: pwsh
+        env:
+          SHIPUP_KEY: ${{ secrets.SHIPUP_KEY }}
+        run: |
+          if (-not $env:SHIPUP_KEY) {
+            throw "仓库缺少 secret SHIPUP_KEY（keys/ed25519.key 的 base64 内容）"
+          }
+          $path = Join-Path $env:RUNNER_TEMP 'ed25519.key'
+          [System.IO.File]::WriteAllText($path, $env:SHIPUP_KEY.Trim())
+          "KEY_PATH=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: 签名并生成更新清单
+        shell: pwsh
+        run: |
+          .\tools\sign-release.ps1 -Version $env:VERSION `
+            -Package "dist\simplelogin.exe" `
+            -Url $env:EXE_URL `
+            -Manifest "dist\last.json" `
+            -NotesFile "tools\release-notes\$env:VERSION.md" `
+            -Key $env:KEY_PATH `
+            -Shipup "shipup-cli"
+
+      - name: 校验清单与产物
+        shell: pwsh
+        run: .\tools\verify-manifest.ps1
+
+      - name: 提交更新清单
+        shell: pwsh
+        run: |
+          Copy-Item -LiteralPath "dist\last.json" -Destination "latest.json" -Force
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add latest.json dist/last.json
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "清单没有变化，跳过提交"
+            exit 0
+          }
+          git commit -m "chore: 更新发布清单 $env:VERSION"
+          git push origin "HEAD:master"
