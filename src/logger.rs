@@ -147,9 +147,9 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
     // - 自己的 crate 发布版记 INFO，DEBUG 构建记 DEBUG
     // - 发布版要临时抓细节，启动前设 SIMPLELOGIN_DEBUG_LOG=1
     let filter = if cfg!(debug_assertions) || debug_log_requested() {
-        EnvFilter::new("warn,simple_login=debug")
+        EnvFilter::new("warn,wgpu_core=error,wgpu_hal=error,simple_login=debug")
     } else {
-        EnvFilter::new("warn,simple_login=info")
+        EnvFilter::new("warn,wgpu_core=error,wgpu_hal=error,simple_login=info")
     };
 
     let memory_writer = MemoryWriter(log_buffer);
@@ -162,6 +162,13 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
         .init();
 
     tracing::info!("日志系统就绪，目录: {}", log_dir.display());
+
+    // 崩溃这类最关键的信息原本只打去 stderr，GUI 程序根本看不到，这里接管一下
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        tracing::error!("程序发生异常: {info}");
+        default_hook(info);
+    }));
 
     guard
 }
