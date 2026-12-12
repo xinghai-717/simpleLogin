@@ -844,6 +844,16 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     );
 
     let mac = fields.get("mac").cloned().filter(|s| !s.is_empty()).unwrap_or_else(local_mac);
+    let local_ip = local_ip_to(&portal_host);
+    // 内嵌认证入口里的 userip 是网关按“当时的 IP”算的密串，换 IP 后就对不上了，
+    // 这条日志是排查「明明地址对却登录失败」的第一现场
+    if let Some(page_ip) = fields.get("userIp").filter(|s| !s.is_empty()) {
+        if !local_ip.is_empty() && page_ip != &local_ip {
+            tracing::warn!(
+                "登录页的 userIp={page_ip} 与本机当前 IP={local_ip} 不一致，内嵌认证入口可能已失效"
+            );
+        }
+    }
     let user_ip = fields
         .get("userIp")
         .cloned()

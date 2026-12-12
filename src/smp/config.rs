@@ -23,6 +23,9 @@ pub struct SmpConfig {
     /// 探针失灵时直接用它登录。
     #[serde(default)]
     pub auth_url: Option<String>,
+    /// 上次成功检查更新的 Unix 时间戳（秒）。失败不写，用来控制「每天检查一次」。
+    #[serde(default)]
+    pub last_update_check: Option<u64>,
     pub auto_login: bool,
     /// 账号的保存名称（备注名）。只用于界面展示和帮助记忆，不参与登录，
     /// 也不影响凭据条目，键是真实账号名。
@@ -51,6 +54,7 @@ impl Default for SmpConfig {
             portal_origin: None,
             auth_cache: None,
             auth_url: None,
+            last_update_check: None,
             auto_login: true,
             display_names: HashMap::new(),
             memory_refresh_interval_ms: 500,

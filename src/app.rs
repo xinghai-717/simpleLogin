@@ -73,8 +73,8 @@ pub struct MyApp {
     auto_login_manager: AutoLoginManager,
     /// 上次的自动登录状态
     last_auto_login: bool,
-    /// 记录启动时检查更新
-    has_checked_update_on_startup: bool,
+    /// 上次发起的检查失败后，等这么久再试一次，避免每帧都去撞端点
+    update_retry_at: Option<Instant>,
     /// 更新管理器
     update_manager: UpdateManager,
     /// 上一次更新检查结果
@@ -83,6 +83,14 @@ pub struct MyApp {
     auto_restart_countdown: Option<Instant>,
     /// 单实例句柄：持有互斥体，并接收其他进程发来的“激活窗口”通知
     single_instance: Instance,
+}
+
+/// 当前 Unix 时间戳（秒）
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// 把主窗口立刻挪到屏幕外（必须在首帧绘制前调用，晚了就闪出来了）
@@ -216,11 +224,20 @@ impl MyApp {
             status_rx: None,
             auto_login_manager: AutoLoginManager::new(),
             last_auto_login: false,
-            has_checked_update_on_startup: false,
+            update_retry_at: None,
             update_manager: UpdateManager::new(),
             last_update_state: UpdateState::Idle,
             auto_restart_countdown: None,
             single_instance,
+        }
+    }
+
+    /// 记一次“检查成功”，24 小时内不再重复检查
+    fn mark_update_checked(&mut self) {
+        self.smp_config.last_update_check = Some(unix_now());
+        self.update_retry_at = None;
+        if let Err(e) = save_config(&self.smp_config) {
+            tracing::warn!("保存更新检查时间失败: {}", e);
         }
     }
 
@@ -358,19 +375,45 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 启动时自动检查更新：离线时先不做，等状态变成在线后再补这一次
-        if !self.has_checked_update_on_startup && is_online {
-            self.has_checked_update_on_startup = true;
-            self.update_manager.start_check(true);
+        // 更新检查：每天一次，只有“检查成功”才刷新时间戳。
+        // 离线或请求失败时不动时间戳，等下次在线、过了退避时间再补。
+        if is_online
+            && self.update_manager.state == UpdateState::Idle
+            && self
+                .update_retry_at
+                .map_or(true, |t| t.elapsed() >= Duration::from_secs(600))
+        {
+            let now = unix_now();
+            let due = match self.smp_config.last_update_check {
+                Some(last) => now.saturating_sub(last) >= 24 * 3600,
+                None => true,
+            };
+            if due {
+                tracing::info!(
+                    "距上次成功检查更新 {} 小时，开始检查",
+                    self.smp_config
+                        .last_update_check
+                        .map(|t| now.saturating_sub(t) / 3600)
+                        .unwrap_or(999)
+                );
+                self.update_manager.start_check(true);
+            }
         }
         self.update_manager.tick(ctx);
 
-        if self.update_manager.state != self.last_update_state {
-            match &self.update_manager.state {
+        let current_state = self.update_manager.state.clone();
+        if current_state != self.last_update_state {
+            match &current_state {
                 UpdateState::Downloading { progress } if *progress == 0.0 => {
                     if self.update_manager.is_auto_restart {
                         self.toast_manager.push(ToastLevel::Info, "发现新版本，正在后台静默下载并安装...");
                     }
+                    self.mark_update_checked();
+                }
+                UpdateState::UpToDate => {
+                    // 检查成功且没有新版本，同样算一次有效检查
+                    tracing::info!("更新检查完成：已是最新版本");
+                    self.mark_update_checked();
                 }
                 UpdateState::ReadyToRestart => {
                     if self.update_manager.is_auto_restart {
@@ -379,8 +422,11 @@ impl eframe::App for MyApp {
                     } else {
                         self.toast_manager.push(ToastLevel::Success, "更新已下载，请在关于页面手动重启。");
                     }
+                    self.mark_update_checked();
                 }
                 UpdateState::Error(e) => {
+                    // 失败不算一次有效检查，时间戳不动；10 分钟后再试，避免每帧重试
+                    self.update_retry_at = Some(Instant::now());
                     // 网络本来就不通时更新检查必然失败，只记日志，别在右下角弹报错
                     let network_down = matches!(
                         self.home.status,
@@ -394,7 +440,7 @@ impl eframe::App for MyApp {
                 }
                 _ => {}
             }
-            self.last_update_state = self.update_manager.state.clone();
+            self.last_update_state = current_state;
         }
 
         // 处理自动重启倒计时
