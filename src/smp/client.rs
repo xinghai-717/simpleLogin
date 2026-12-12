@@ -26,9 +26,20 @@ const AUTH_PATH: &str = "/smp/commonauth";
 const PORTAL_PATH: &str = "/smp/portal";
 
 /// 内嵌的默认认证地址：探针拿不到拦截入口时直接用它。
-/// 用登录页路径而不是 POST 接口，GET 它才能拿到 JSESSIONID 会话。
+/// 实测同一台设备、同一网段的 `s` / `id` / `serialno` 反复请求都不变，
+/// 所以整条 URL 可以直接内嵌；`userip` 是网关按本机 IP 算的密串，
+/// 换 IP（重新 DHCP）后这条就失效，此时会退回下面的常量拼表单。
 /// 想换学校/换网段时改这里，或者在 smp.toml 里写 `auth_url` 覆盖，不必重新编译。
-pub const DEFAULT_AUTH_URL: &str = "http://192.168.8.206:80/smp/commonauth";
+pub const DEFAULT_AUTH_URL: &str = "http://192.168.8.206:80/smp/commonauth\
+?s=33644168a839cb30a41ee6aea0e737c5\
+&mac=ae24884a2f9c0dce7f5d08cacda17d45\
+&vid=cac695760b38e7e3\
+&port=6920aa7a9d9e1951\
+&url=19023911f91196f338a98d3851c7bf627802bc4988f8d8671b122a62d1789c8c1c8e67f4a790cf77bc73e75461f17ac3\
+&userip=aa9e1ffd17f927d3e327a2c548f1e08b\
+&id=eb230c54556d8a6cabe805797f5f81c3\
+&serialno=9644934ca331d98493792d4cda133324\
+&apmac=&ssid=&t=";
 
 /// 内嵌的门户常量：探针和登录页都拿不到表单时，用它们把提交体拼起来。
 /// 值是 2026-12 在 192.168.8.206 这套网络实测抓到的；换校区要同步更新。
