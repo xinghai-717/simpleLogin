@@ -21,34 +21,58 @@ impl Default for AboutPage {
 }
 
 impl AboutPage {
-    /// 版本号连点够次数后弹出的彩蛋窗
+    /// 版本号连点够次数后弹出的彩蛋卡片
     fn show_egg_window(&mut self, ctx: &egui::Context) {
-        let mut open = true;
-        egui::Window::new("彩蛋")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .open(&mut open)
+        let frame = egui::Frame::popup(&ctx.style())
+            .inner_margin(egui::Margin::same(24))
+            .corner_radius(egui::CornerRadius::same(12))
+            .shadow(egui::epaint::Shadow {
+                offset: [0, 8],
+                blur: 24,
+                spread: 0,
+                color: egui::Color32::from_black_alpha(60),
+            });
+
+        let resp = egui::Modal::new(egui::Id::new("egg_modal"))
+            .frame(frame)
             .show(ctx, |ui| {
-                ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("感谢你使用 SimpleLogin")
-                        .size(16.0)
-                        .strong(),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    egui::RichText::new("未来就如星辰大海，既遥远莫测又璀璨可期。").size(14.0),
-                );
-                ui.add_space(4.0);
+                // 定宽，避免窗口被右侧对齐的署名撑到满屏
+                ui.set_width(300.0);
+
+                ui.vertical_centered(|ui| {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("感谢你使用 SimpleLogin")
+                            .size(18.0)
+                            .strong(),
+                    );
+                    ui.add_space(16.0);
+                });
+
+                ui.label(egui::RichText::new("未来就如星辰大海，").size(14.0));
+                ui.label(egui::RichText::new("既遥远莫测又璀璨可期。").size(14.0));
+
+                ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new("——星海").size(13.0).weak());
                 });
-                ui.add_space(8.0);
+
+                ui.add_space(20.0);
+
+                let mut closed = false;
+                ui.vertical_centered(|ui| {
+                    if ui
+                        .add_sized([88.0, 26.0], egui::Button::new("关闭"))
+                        .clicked()
+                    {
+                        closed = true;
+                    }
+                });
+                closed
             });
 
-        if !open {
+        // 点关闭、按 Esc、点卡片外面，都收起来
+        if resp.inner || resp.should_close() {
             self.egg_open = false;
         }
     }
