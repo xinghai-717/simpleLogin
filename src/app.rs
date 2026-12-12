@@ -31,6 +31,8 @@ pub struct MyApp {
     start_minimized: bool,
     /// 窗口还停在屏幕外的停放位置（首帧被 eframe 强制显示时用的）
     parked_offscreen: bool,
+    /// 启动动画（开机自启直接进托盘时不放）
+    splash: Option<crate::splash::Splash>,
     /// 是否正在退出
     is_quitting: bool,
     /// 系统信息
@@ -189,6 +191,11 @@ impl MyApp {
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
+            splash: if start_minimized {
+                None
+            } else {
+                Some(crate::splash::Splash::new())
+            },
             is_quitting: false,
             sys,
             pid,
@@ -466,6 +473,21 @@ impl eframe::App for MyApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.toast_manager.render(ui.ctx());
+
+        // 启动动画没放完就先只画它，主界面等它退场
+        if self.splash.is_some() {
+            let mut finished = false;
+            egui::CentralPanel::default().show(ui, |ui| {
+                if let Some(splash) = self.splash.as_mut() {
+                    finished = !splash.show(ui);
+                }
+            });
+            if finished {
+                self.splash = None;
+            } else {
+                return;
+            }
+        }
 
         egui::Panel::left("nav_panel")
             .resizable(false)
