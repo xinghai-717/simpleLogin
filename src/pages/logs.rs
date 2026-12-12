@@ -1,28 +1,77 @@
 use eframe::egui::{self, Color32, FontId, TextFormat};
-use crate::logger::LogBuffer;
+use crate::logger::{self, LogBuffer, LogLevel};
 
 #[derive(Default)]
-pub struct LogPage;
+pub struct LogPage {
+    /// 只看 WARN / ERROR
+    only_important: bool,
+    /// 上次打开日志目录的结果（失败时提示一下，别静默）
+    open_error: Option<String>,
+}
 
 impl LogPage {
     pub fn ui(&mut self, ui: &mut egui::Ui, log_buffer: &LogBuffer) {
         ui.horizontal(|ui| {
             ui.heading("运行日志");
 
+            if ui.button("打开日志目录").on_hover_text("在资源管理器里打开日志文件所在目录").clicked() {
+                let dir = logger::log_dir();
+                if let Err(e) = open::that(&dir) {
+                    self.open_error = Some(format!("打开目录失败: {e}"));
+                } else {
+                    self.open_error = None;
+                }
+            }
+
+            ui.checkbox(&mut self.only_important, "只看警告和错误");
+
             // 右侧操作按钮
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("清空").clicked() {
-                    log_buffer.lock().unwrap().clear();
+                    if let Ok(mut store) = log_buffer.lock() {
+                        store.clear();
+                    }
                 }
                 if ui.button("复制全部").clicked() {
-                    let logs = log_buffer.lock().unwrap();
-                    let text = logs.iter().cloned().collect::<Vec<_>>().join("");
-                    // 复制时需要去除 ANSI 转义码，否则粘贴出来是乱码
-                    let clean_text = strip_ansi(&text);
-                    ui.ctx().copy_text(clean_text);
+                    if let Ok(store) = log_buffer.lock() {
+                        let text = store
+                            .iter()
+                            .map(|l| l.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        // 复制时需要去除 ANSI 转义码，否则粘贴出来是乱码
+                        let clean_text = logger::strip_ansi(&text);
+                        ui.ctx().copy_text(clean_text);
+                    }
                 }
             });
         });
+
+        if let Some(err) = &self.open_error {
+            ui.colored_label(Color32::from_rgb(231, 76, 60), err);
+        }
+
+        // 取出快照，避免渲染期间一直持锁
+        let (lines, dropped) = {
+            let Ok(store) = log_buffer.lock() else {
+                ui.label("日志缓冲被占用，稍后再看");
+                return;
+            };
+            let lines: Vec<(String, LogLevel)> = store
+                .iter()
+                .filter(|l| !self.only_important || l.level.important())
+                .map(|l| (l.text.clone(), l.level))
+                .collect();
+            (lines, store.dropped())
+        };
+
+        if dropped > 0 {
+            ui.label(
+                egui::RichText::new(format!("已丢弃 {dropped} 条较早的普通日志（警告和错误会保留）"))
+                    .small()
+                    .weak(),
+            );
+        }
         ui.separator();
 
         egui::ScrollArea::vertical()
@@ -30,10 +79,6 @@ impl LogPage {
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                let logs: Vec<String> = {
-                    let buffer = log_buffer.lock().unwrap();
-                    buffer.iter().cloned().collect()
-                };
 
                 let font_id = FontId::monospace(12.0);
                 // 显式指定行高，把默认的行间空隙压下来（中文字体会把行撑得很高）
@@ -41,26 +86,69 @@ impl LogPage {
                 // 留出 12px 给右侧滚动条，避免最后一列字被压住
                 let wrap_width = (ui.available_width() - 12.0).max(120.0);
 
-                for line in &logs {
-                    // 缓冲区里的每条日志自带结尾换行，不去掉会多渲染一个空行
-                    let line = line.trim_end_matches(['\n', '\r']);
-                    if line.is_empty() {
-                        continue;
-                    }
-
-                    let mut job = egui::text::LayoutJob::default();
-                    job.wrap = egui::text::TextWrapping {
-                        max_width: wrap_width,
-                        max_rows: usize::MAX,
-                        // 长 URL / 长串没有空格，允许任意位置断行
-                        break_anywhere: true,
-                        overflow_character: None,
-                    };
-                    ansi_to_layout_job(line, &mut job, &font_id, ui.visuals().text_color(), line_height);
-                    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap));
-                }
+                // 连续重复的行折成一条，右侧标 ×N，避免重试循环把界面刷满
+                self.render_lines(ui, &lines, &font_id, line_height, wrap_width);
             });
     }
+
+    /// 逐行渲染，连续完全相同的日志合成一条并标注次数
+    fn render_lines(
+        &self,
+        ui: &mut egui::Ui,
+        lines: &[(String, LogLevel)],
+        font_id: &FontId,
+        line_height: f32,
+        wrap_width: f32,
+    ) {
+        let mut i = 0;
+        while i < lines.len() {
+            let (text, _) = &lines[i];
+            let key = logger::message_part(text);
+            let mut count = 1;
+            while i + count < lines.len() && logger::message_part(&lines[i + count].0) == key {
+                count += 1;
+            }
+            draw_line(ui, font_id, line_height, wrap_width, text, count);
+            i += count;
+        }
+    }
+}
+
+fn draw_line(
+    ui: &mut egui::Ui,
+    font_id: &FontId,
+    line_height: f32,
+    wrap_width: f32,
+    line: &str,
+    count: usize,
+) {
+    let line = line.trim_end_matches(['\n', '\r']);
+    if line.is_empty() {
+        return;
+    }
+
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap = egui::text::TextWrapping {
+        max_width: wrap_width,
+        max_rows: usize::MAX,
+        // 长 URL / 长串没有空格，允许任意位置断行
+        break_anywhere: true,
+        overflow_character: None,
+    };
+    ansi_to_layout_job(line, &mut job, font_id, ui.visuals().text_color(), line_height);
+    if count > 1 {
+        job.append(
+            &format!("  ×{count}"),
+            0.0,
+            TextFormat {
+                font_id: font_id.clone(),
+                color: Color32::from_rgb(127, 140, 141),
+                line_height: Some(line_height),
+                ..Default::default()
+            },
+        );
+    }
+    ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap));
 }
 
 /// 简易 ANSI 转 LayoutJob 解析器
@@ -135,25 +223,4 @@ fn ansi_to_layout_job(
             },
         );
     }
-}
-
-/// 去除 ANSI 转义码，用于复制到剪贴板
-fn strip_ansi(text: &str) -> String {
-    let mut result = String::new();
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                chars.next();
-                for cc in chars.by_ref() {
-                    if cc.is_ascii_alphabetic() {
-                        break;
-                    }
-                }
-            }
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }

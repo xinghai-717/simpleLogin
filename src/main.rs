@@ -13,7 +13,6 @@ mod update_manager;
 mod single_instance;
 
 use std::sync::{Arc, Mutex};
-use std::collections::VecDeque;
 use eframe::egui;
 use crate::app::MyApp;
 use simple_login::smp;
@@ -55,7 +54,7 @@ fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::N
 /// 把应用创建闭包打成一个工厂，便于两种启动路径共用
 fn make_app(
     fonts: egui::FontDefinitions,
-    log_buffer: Arc<Mutex<VecDeque<String>>>,
+    log_buffer: logger::LogBuffer,
     tray_app: Arc<tray::TrayApp>,
     single_instance: single_instance::Instance,
 ) -> eframe::AppCreator<'static> {
@@ -72,7 +71,7 @@ fn main() {
     };
 
     let mut fonts = egui::FontDefinitions::default();
-    let log_buffer = Arc::new(Mutex::new(VecDeque::new()));
+    let log_buffer: logger::LogBuffer = Arc::new(Mutex::new(logger::LogStore::new()));
     let _guard = logger::init_logging(log_buffer.clone());
     fonts.font_data.insert(
         "Noto Sans SC".to_string(),
