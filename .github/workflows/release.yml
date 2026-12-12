@@ -37,12 +37,31 @@ jobs:
         with:
           toolchain: 1.98.0
 
-      - name: 缓存 cargo 与 target
-        uses: Swatinem/rust-cache@v2
+      - name: 缓存 cargo 依赖
+        uses: actions/cache@v4
         with:
-          shared-key: windows-msvc
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          # rust-cache 的 key 里带了 Cargo.lock 哈希，而每次发版都会改 lock 里的版本号，
+          # 导致每次发布都是全新缓存、全量编译。这里用 run_id 生成新 key，
+          # 靠 restore-keys 接上一份，才能真正常温复用。
+          key: release-cargo-${{ github.run_id }}
+          restore-keys: |
+            release-cargo-
+
+      - name: 缓存 target
+        uses: actions/cache@v4
+        with:
+          path: target
+          key: release-target-${{ github.run_id }}
+          restore-keys: |
+            release-target-
 
       - name: 编译 release
+        env:
+          CARGO_INCREMENTAL: 0
         run: cargo build --release --bin simple_login --locked
 
       - name: 整理产物并计算校验值
@@ -74,7 +93,15 @@ jobs:
             dist/SHA256.txt
           fail_on_unmatched_files: true
 
+      - name: 缓存 shipup-cli
+        id: shipup
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/shipup-cli.exe
+          key: shipup-cli-0.5.1
+
       - name: 安装 shipup-cli
+        if: steps.shipup.outputs.cache-hit != 'true'
         run: cargo install shipup-cli --version 0.5.1
 
       - name: 写入签名私钥
