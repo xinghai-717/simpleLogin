@@ -29,6 +29,8 @@ pub struct MyApp {
     is_window_visible: bool,
     /// 本次是开机自启拉起来的，且用户要求缩到托盘
     start_minimized: bool,
+    /// 窗口还停在屏幕外的停放位置（首帧被 eframe 强制显示时用的）
+    parked_offscreen: bool,
     /// 是否正在退出
     is_quitting: bool,
     /// 系统信息
@@ -81,6 +83,64 @@ pub struct MyApp {
     single_instance: Instance,
 }
 
+/// 把主窗口立刻挪到屏幕外（必须在首帧绘制前调用，晚了就闪出来了）
+#[cfg(windows)]
+fn park_window_offscreen_now() {
+    use core::ffi::c_void;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            insert_after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+    }
+
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+
+    let class: Vec<u16> = "Window Class\0".encode_utf16().collect();
+    let title: Vec<u16> = "SimpleLogin\0".encode_utf16().collect();
+    // SAFETY: 只查本进程自己的窗口并移位置，参数都是合法的 NUL 结尾宽字符串。
+    unsafe {
+        let hwnd = FindWindowW(class.as_ptr(), title.as_ptr());
+        if !hwnd.is_null() {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                -16000,
+                -16000,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn park_window_offscreen_now() {}
+
+/// 窗口摆到工作区中间偏上（屏幕外停放后归位用）
+fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let monitor = ctx.input(|i| i.viewport().monitor_size)?;
+    let size = ctx
+        .input(|i| i.viewport().inner_rect)
+        .map(|rect| rect.size())
+        .unwrap_or(egui::vec2(545.0, 355.0));
+    Some(egui::pos2(
+        ((monitor.x - size.x) * 0.5).max(0.0),
+        ((monitor.y - size.y) * 0.42).max(0.0),
+    ))
+}
+
 impl MyApp {
     pub fn new(
         cc: &eframe::CreationContext,
@@ -120,12 +180,15 @@ impl MyApp {
             crate::autostart::launched_by_autostart() && config.minimize_on_autostart;
         if start_minimized {
             tracing::info!("开机自启：本次启动直接缩到托盘");
+            // eframe 的首帧会强制显示窗口，先把窗口推到屏幕外，视觉上就没有这一下
+            park_window_offscreen_now();
         }
 
         Self {
             tray_app,
             is_window_visible: !start_minimized,
             start_minimized,
+            parked_offscreen: start_minimized,
             is_quitting: false,
             sys,
             pid,
@@ -226,6 +289,14 @@ impl eframe::App for MyApp {
         // 光"不主动显示"没用：头几帧得明确发 Visible(false) 把它按回去。
         if self.start_minimized && !self.is_window_visible && ctx.cumulative_pass_nr() <= 4 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            // 首帧那次显示发生在屏幕外的停放点上，趁窗口已隐藏把它挪回中央，
+            // 免得 eframe 把 -16000 当成窗口位置写进持久化文件。
+            if self.parked_offscreen {
+                self.parked_offscreen = false;
+                if let Some(pos) = centered_window_pos(ctx) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+                }
+            }
         } else if ctx.cumulative_pass_nr() == 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         }
@@ -372,7 +443,9 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 处理托盘图标点击事件（左键点击切换窗口显示/隐藏）
+        // 处理托盘图标点击事件（左键点击唤出主窗口）
+        // 注意：左键同时也会弹出菜单，"显示主界面"菜单项会再发一次显示请求，
+        // 所以这里只能"打开"，不能做成切换——否则两次事件叠加会开完立刻又关。
         if let Ok(event) = TrayIconEvent::receiver().try_recv() {
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
@@ -380,11 +453,10 @@ impl eframe::App for MyApp {
                 ..
             } = event
             {
-                self.is_window_visible = !self.is_window_visible;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(self.is_window_visible));
-                if self.is_window_visible {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
+                self.is_window_visible = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
 

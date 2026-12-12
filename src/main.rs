@@ -30,13 +30,22 @@ fn load_icon() -> egui::IconData {
 }
 
 /// 构造原生窗口选项。渲染器由调用方决定（fastframe 会再覆盖一次）
-fn native_options(renderer: eframe::Renderer) -> eframe::NativeOptions {
+fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::NativeOptions {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_icon(Arc::new(load_icon()))
+        .with_inner_size([545.0, 355.0])
+        .with_maximize_button(false)
+        .with_visible(false);
+
+    if park_offscreen {
+        // eframe 画完首帧会无条件 set_visible(true)（它靠这招消除白闪），
+        // 开机自启要缩托盘时拦不住，只能先把窗口摆在屏幕外，闪不到人。
+        // 应用里隐藏窗口后会把它挪回屏幕中央。
+        viewport = viewport.with_position([-16000.0, -16000.0]);
+    }
+
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_icon(Arc::new(load_icon()))
-            .with_inner_size([545.0, 355.0])
-            .with_maximize_button(false)
-            .with_visible(false),
+        viewport,
         renderer,
         ..Default::default()
     }
@@ -89,11 +98,15 @@ fn main() {
         .map(|v| v.eq_ignore_ascii_case("wgpu"))
         .unwrap_or(false);
 
+    // 开机自启且勾了"最小化到托盘"：窗口先停到屏幕外，别让首帧闪出来
+    let park_offscreen = autostart::launched_by_autostart()
+        && simple_login::smp::load_config().minimize_on_autostart;
+
     let result = if forced_wgpu {
         tracing::info!("按 SIMPLELOGIN_RENDERER 强制使用 wgpu 渲染器");
         eframe::run_native(
             "SimpleLogin",
-            native_options(eframe::Renderer::Wgpu),
+            native_options(eframe::Renderer::Wgpu, park_offscreen),
             make_app(fonts, log_buffer, tray_app, single_instance),
         )
     } else {
@@ -103,7 +116,7 @@ fn main() {
         let single_instance = single_instance.clone();
         fastframe_graphics::Graphics::new("SimpleLogin")
             .run_native(
-                || native_options(eframe::Renderer::Glow),
+                move || native_options(eframe::Renderer::Glow, park_offscreen),
                 move || {
                     make_app(
                         fonts.clone(),
