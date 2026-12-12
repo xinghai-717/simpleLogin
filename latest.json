@@ -1,15 +1,15 @@
 {
-  "version": "2.2.0",
+  "version": "2.2.1",
   "force_update": false,
-  "pub_date": "2026-12-09T15:57:22Z",
-  "notes": "## SimpleLogin 2.2.0\n\n### 新增\n\n- **开机自启可最小化到托盘**：设置里「开机时自动打开」下面多了一个子选项，默认勾选。开机启动时只留托盘图标、不弹窗口，点托盘图标再拉出主界面；手动双击启动不受影响，照旧显示窗口\n\n### 说明\n\n- 这项只对开机自启生效：自启动注册项带了 `--autostart` 参数，程序据此判断是不是被系统拉起来的\n- 配置项存在 `smp.toml` 的 `minimize_on_autostart`，旧配置读进来默认开启",
+  "pub_date": "2026-12-12T12:32:26Z",
+  "notes": "## SimpleLogin 2.2.1\n\n### 修复\n\n- **开机自启时窗口会闪一下**：eframe 画完首帧会强制把窗口显示出来，上一版只做到\"不主动显示\"，于是先在屏幕中央露面再缩回托盘。现在启动时先把窗口停在屏幕外，等它被系统显示出来时看不见，随后再隐藏并挪回屏幕中央\n- **从托盘唤出主界面后又被自动隐藏**：托盘左键在 Windows 上既弹菜单又发点击事件，「显示主界面」和图标点击各执行了一次，图标点击又做的是显示/隐藏切换，两次叠加等于开完立刻关。现在图标点击只负责打开窗口，隐藏仍走关闭按钮\n\n### 其它\n\n- 删掉了 CI 产物自动拉取的脚本和对应计划任务，本地调试产物请直接用 `cargo build`",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "cUxzlI7I6SK6gc/cB1MCqnqPrG4v1eWGfyuWYOlzftJ2imOmkWLBrxWAOtpN/AuIh8GqRyTytiazPMpzITAwCA==",
-      "checksum": "sha256:7c6e4382ccbfc049f44566ca38508eebd2e0c236923bc8df2ad53f87144e0f8b",
+      "signature": "bjzxgOU22ovbTI7OjiM9oQfQdqPRsCMeeRAcvKyxws2ylA3mHQ08JCO53Rn+QZ2koOSqBmlqqDOfixN56fHkCg==",
+      "checksum": "sha256:89afbf57030572b7a641b62498f602acca6c8d8e2f0d75391dbcd44a26fe5c72",
       "package_type": "binary",
-      "size": 36113920
+      "size": 36120064
     }
   }
 }
