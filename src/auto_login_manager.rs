@@ -26,6 +26,7 @@ pub enum AutoLoginEvent {
     ReconnectSuccess {
         online_fields: std::collections::HashMap<String, String>,
         portal_origin: String,
+        auth_cache: std::collections::HashMap<String, String>,
     },
     ReconnectFailed(String),
     RetriesExhausted,
@@ -121,6 +122,7 @@ impl AutoLoginManager {
                         password: password.to_string(),
                         secret_format: config.secret_format.clone(),
                         portal_origin: config.portal_origin.clone(),
+                        auth_cache: config.auth_cache.clone(),
                     };
                     let (tx, rx) = channel();
                     self.result_rx = Some(rx);
@@ -143,12 +145,13 @@ impl AutoLoginManager {
                                     self.try_login_attempts = 0;
                                     self.exhausted_reported = false;
                                 }
-                                LoginResult::Success { online_fields, portal_origin, .. } => {
+                                LoginResult::Success { online_fields, portal_origin, auth_cache, .. } => {
                                     self.try_login_attempts = 0;
                                     self.exhausted_reported = false;
                                     events.push(AutoLoginEvent::ReconnectSuccess {
                                         online_fields,
                                         portal_origin,
+                                        auth_cache,
                                     });
                                 }
                                 LoginResult::Failed { title, visible } => {

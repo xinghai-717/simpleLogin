@@ -339,9 +339,10 @@ impl eframe::App for MyApp {
 
             for event in events {
                 match event {
-                    AutoLoginEvent::ReconnectSuccess { online_fields, portal_origin } => {
+                    AutoLoginEvent::ReconnectSuccess { online_fields, portal_origin, auth_cache } => {
                         self.smp_config.online_fields = Some(online_fields);
                         self.smp_config.portal_origin = Some(portal_origin);
+                        self.smp_config.auth_cache = Some(auth_cache);
                         let _ = save_config(&self.smp_config);
                         self.toast_manager.push(ToastLevel::Success, "重连成功！");
                         self.home.status = Some(AuthStatus::Online);

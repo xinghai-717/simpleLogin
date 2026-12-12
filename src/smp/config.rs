@@ -14,6 +14,11 @@ pub struct SmpConfig {
     /// 登录成功后保存的门户根地址（scheme://host:port），供 logout 使用
     #[serde(default)]
     pub portal_origin: Option<String>,
+    /// 上次登录成功时门户下发的认证参数（module / exponent / nasIp / port / vid）。
+    /// 公网探针被网关吞掉、或者登录页只能拿到框架页时，靠它继续完成登录，
+    /// 不必再从门户 HTML 里解析。
+    #[serde(default)]
+    pub auth_cache: Option<HashMap<String, String>>,
     pub auto_login: bool,
     /// 账号的保存名称（备注名）。只用于界面展示和帮助记忆，不参与登录，
     /// 也不影响凭据条目，键是真实账号名。
@@ -40,6 +45,7 @@ impl Default for SmpConfig {
             secret_format: Default::default(),
             online_fields: None,
             portal_origin: None,
+            auth_cache: None,
             auto_login: true,
             display_names: HashMap::new(),
             memory_refresh_interval_ms: 500,

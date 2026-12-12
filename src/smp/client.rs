@@ -20,6 +20,11 @@ pub const DEFAULT_PORTAL: &str = "http://192.168.8.206";
 /// 认证接口路径
 const AUTH_PATH: &str = "/smp/commonauth";
 
+/// 登录页路径：探针探不到认证入口时的兜底。
+/// 注意不能用 `/smp/commonauth` —— 那是 POST 提交接口，GET 它只会被踢到
+/// `/smp/null` 那种框架页，解析不出任何字段。
+const PORTAL_PATH: &str = "/smp/portal";
+
 /// 依次尝试的探测地址：第一个是 Android 系 204 探针，其余作为网络差异下的兜底
 const PROBE_URLS: &[&str] = &[
     "http://connect.rom.miui.com/generate_204",
@@ -493,13 +498,16 @@ pub fn do_status(portal_origin: Option<&str>) -> AuthStatus {
 pub enum LoginResult {
     /// 探测时已经在线，无需登录
     AlreadyOnline,
-    /// 登录成功，附带成功页字段与门户根地址
+    /// 登录成功，附带成功页字段、门户根地址与本次用到的认证参数
     Success {
         online_fields: HashMap<String, String>,
         visible: String,
         title: String,
         /// 本次登录用的门户根地址（scheme://host:port），登出时复用
         portal_origin: String,
+        /// 本次登录用的认证参数（module / exponent / nasIp / port / vid），
+        /// 落盘后供下次探针失灵时复用
+        auth_cache: HashMap<String, String>,
     },
     /// 登录被拒绝
     Failed {
@@ -525,6 +533,8 @@ pub struct LoginParams {
     pub secret_format: SecretFormat,
     /// 登录成功后缓存的门户根地址；公网探针不可用时用它直接发起认证
     pub portal_origin: Option<String>,
+    /// 上次登录成功时缓存的认证参数，登录页拿不到表单时兜底
+    pub auth_cache: Option<HashMap<String, String>>,
 }
 
 /// 按响应头 / 内容猜测字符集解码。
@@ -684,6 +694,22 @@ pub struct LoginPrepared {
     captcha_url: Option<String>,
 }
 
+impl LoginPrepared {
+    /// 本次登录用到的、下次还能复用的认证参数。
+    /// 只留门户下发的静态值，mac / userIp 会随网卡和 DHCP 变化，不缓存。
+    pub fn auth_cache(&self) -> HashMap<String, String> {
+        const KEYS: &[&str] = &["module", "exponent", "nasIp", "port", "vid"];
+        KEYS.iter()
+            .filter_map(|k| {
+                self.body
+                    .get(*k)
+                    .filter(|v| !v.is_empty())
+                    .map(|v| ((*k).to_string(), v.clone()))
+            })
+            .collect()
+    }
+}
+
 /// 登录页里是否带验证码输入框
 fn page_needs_captcha(html: &str) -> bool {
     static CAPTCHA_INPUT_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -743,7 +769,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
                 .clone()
                 .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
             tracing::warn!("公网探针不可用（{e}），改用门户地址直连: {origin}");
-            format!("{origin}{AUTH_PATH}")
+            format!("{origin}{PORTAL_PATH}")
         }
     };
 
@@ -775,17 +801,29 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| local_ip_to(&portal_host));
-    let nas_ip = fields.get("nasIp").cloned().unwrap_or_default();
-    let port = fields.get("port").cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| "7".to_string());
-    let vid = fields.get("vid").cloned().unwrap_or_else(|| "0".to_string());
-    let exponent = fields
-        .get("exponent")
-        .cloned()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "10001".to_string());
-    let module = match fields.get("module") {
-        Some(m) if !m.is_empty() => m.clone(),
-        _ => return Err(LoginResult::MissingModule),
+    // 4) 页面拿不到的静态参数，退回上次登录成功时缓存的值。
+    //    网关吞掉探针正文、门户只回框架页时，这些值是唯一还能用的线索。
+    let cached = params.auth_cache.clone().unwrap_or_default();
+    let cached_of = |key: &str| cached.get(key).cloned().filter(|s| !s.is_empty());
+    let pick = |page: &HashMap<String, String>, key: &str| {
+        page.get(key)
+            .cloned()
+            .filter(|s| !s.is_empty())
+            .or_else(|| cached_of(key))
+    };
+
+    let nas_ip = pick(&fields, "nasIp").unwrap_or_default();
+    let port = pick(&fields, "port").unwrap_or_else(|| "7".to_string());
+    let vid = pick(&fields, "vid").unwrap_or_else(|| "0".to_string());
+    let exponent = pick(&fields, "exponent").unwrap_or_else(|| "10001".to_string());
+    let module = match pick(&fields, "module") {
+        Some(m) => {
+            if !fields.get("module").map(|v| !v.is_empty()).unwrap_or(false) {
+                tracing::warn!("登录页没有 module，改用上次登录成功时缓存的认证参数");
+            }
+            m
+        }
+        None => return Err(LoginResult::MissingModule),
     };
 
     // encryptIp 以页面为准；拦截 URL 上的 userip 是混淆串，只能兜底
@@ -1223,6 +1261,7 @@ pub fn submit_login(
             visible,
             title,
             portal_origin: prepared.portal_origin.clone(),
+            auth_cache: prepared.auth_cache(),
         }
     } else {
         let reason = failure_reason(&title, &visible);

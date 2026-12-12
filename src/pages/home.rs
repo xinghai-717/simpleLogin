@@ -208,6 +208,7 @@ impl HomePage {
                     password: password.to_string(),
                     secret_format: smp_config.secret_format.clone(),
                     portal_origin: smp_config.portal_origin.clone(),
+                    auth_cache: smp_config.auth_cache.clone(),
                 };
 
                 // 克隆配置 (do_logout 需要)
@@ -300,9 +301,10 @@ impl HomePage {
                                     toast_manager.push(ToastLevel::Warning, "您已上线");
                                     self.status = Some(AuthStatus::Online);
                                 }
-                                LoginResult::Success { online_fields, portal_origin, .. } => {
+                                LoginResult::Success { online_fields, portal_origin, auth_cache, .. } => {
                                     smp_config.online_fields = Some(online_fields);
                                     smp_config.portal_origin = Some(portal_origin);
+                                    smp_config.auth_cache = Some(auth_cache);
                                     if save_config(smp_config).is_err() {
                                         toast_manager.push(ToastLevel::Error, "保存登录信息失败");
                                     } else {
