@@ -6,7 +6,8 @@ use crate::widgets::{ToastLevel, ToastManager};
 pub struct AboutPage {
     click_count: u32,
     last_click_time: Option<Instant>,
-    is_egg_unlocked: bool,
+    /// 彩蛋窗是否开着
+    egg_open: bool,
 }
 
 impl Default for AboutPage {
@@ -14,12 +15,44 @@ impl Default for AboutPage {
         Self {
             click_count: 0,
             last_click_time: None,
-            is_egg_unlocked: false,
+            egg_open: false,
         }
     }
 }
 
 impl AboutPage {
+    /// 版本号连点够次数后弹出的彩蛋窗
+    fn show_egg_window(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("彩蛋")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("感谢你使用 SimpleLogin")
+                        .size(16.0)
+                        .strong(),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new("未来就如星辰大海，既遥远莫测又璀璨可期。").size(14.0),
+                );
+                ui.add_space(4.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("——星海").size(13.0).weak());
+                });
+                ui.add_space(8.0);
+            });
+
+        if !open {
+            self.egg_open = false;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
         ui.heading("关于");
         ui.separator();
@@ -48,8 +81,7 @@ impl AboutPage {
 
             if self.click_count >= 10 {
                 self.click_count = 0;
-                self.is_egg_unlocked = true;
-                toast_manager.push(ToastLevel::Success, "🎉 恭喜你发现了彩蛋！");
+                self.egg_open = true;
             } else if self.click_count >= 6 {
                 toast_manager.push(ToastLevel::Info, format!("还差 {} 次...", 10 - self.click_count));
             }
@@ -64,11 +96,9 @@ impl AboutPage {
             ui.hyperlink_to("GPLv3", "https://www.gnu.org/licenses/gpl-3.0.html");
         });
 
-        // 如果彩蛋解锁了，展示特殊内容
-        if self.is_egg_unlocked {
-            ui.add_space(10.0);
-            ui.colored_label(egui::Color32::from_rgb(255, 165, 0), "✨ You found the secret! ✨");
-            ui.label("感谢你使用 SimpleLogin");
+        // 连续点够次数，弹一个小窗
+        if self.egg_open {
+            self.show_egg_window(ui.ctx());
         }
 
         ui.add_space(10.0);
