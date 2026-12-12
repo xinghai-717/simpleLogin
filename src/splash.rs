@@ -2,7 +2,7 @@
 //! 副标题、版本号，居中显示，最后淡出进主界面。
 
 use eframe::egui;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// 过场总时长
 const DURATION: f32 = 1.8;

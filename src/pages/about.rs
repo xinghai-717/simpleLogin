@@ -22,8 +22,8 @@ impl Default for AboutPage {
 
 impl AboutPage {
     /// 版本号连点够次数后弹出的彩蛋卡片
-    fn show_egg_window(&mut self, ctx: &egui::Context) {
-        let frame = egui::Frame::popup(&ctx.style())
+    fn show_egg_window(&mut self, ctx: &egui::Context, style: &egui::Style) {
+        let frame = egui::Frame::popup(style)
             .inner_margin(egui::Margin::same(24))
             .corner_radius(egui::CornerRadius::same(12))
             .shadow(egui::epaint::Shadow {
@@ -122,7 +122,8 @@ impl AboutPage {
 
         // 连续点够次数，弹一个小窗
         if self.egg_open {
-            self.show_egg_window(ui.ctx());
+            let style = ui.style();
+            self.show_egg_window(ui.ctx(), &style);
         }
 
         ui.add_space(10.0);
