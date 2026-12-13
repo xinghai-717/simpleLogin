@@ -311,13 +311,30 @@ impl AdminState {
     }
 
     /// 闲置超过超时时间就重新锁上
+    ///
+    /// 注意这里不能用 `authenticated()` 做早退判断：时间一到它就是 false 了，
+    /// 早退就永远走不到 `lock()`，表现成「已经退出登录，但界面还开着能改设置」。
+    /// 只要还有计时登录（`unlocked_until` 非空）就一直盯着。
     pub fn tick(&mut self) {
-        if self.permanent || !self.authenticated() {
+        if self.permanent || self.unlocked_until.is_none() {
             return;
         }
         let timeout = Duration::from_secs(self.timeout_secs.clamp(MIN_TIMEOUT, MAX_TIMEOUT));
         if self.last_activity.elapsed() >= timeout {
             tracing::info!("管理员账户闲置超过 {} 秒，重新锁定", self.timeout_secs);
+            self.lock();
+        }
+    }
+
+    /// 计时登录还在跑：界面得按点醒过来，到时间才能立刻锁上
+    pub fn awaiting_timeout(&self) -> bool {
+        !self.permanent && self.unlocked_until.is_some()
+    }
+
+    /// 兜底锁定：登录态已经没了却还没摆遮罩（超时、异常状态），补上登录遮罩
+    pub fn ensure_locked(&mut self) {
+        if self.has_accounts() && !self.authenticated() && self.overlay != Some(Overlay::Login) {
+            tracing::info!("检测到未登录状态，立即锁定界面");
             self.lock();
         }
     }

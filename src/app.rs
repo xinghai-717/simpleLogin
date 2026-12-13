@@ -385,7 +385,10 @@ impl eframe::App for MyApp {
             }
         }
         self.admin.tick();
-        if self.admin.overlay.is_some() {
+        // 登录态一没就立刻把遮罩摆上，别留一帧能点设置的空档
+        self.admin.ensure_locked();
+        if self.admin.overlay.is_some() || self.admin.awaiting_timeout() {
+            // 计时登录期间也要定时醒来，到点才能马上锁屏
             ctx.request_repaint_after(Duration::from_millis(500));
         }
 
