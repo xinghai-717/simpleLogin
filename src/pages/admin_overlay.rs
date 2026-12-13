@@ -404,7 +404,9 @@ fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
 fn strength_meter(ui: &mut egui::Ui, password: &str) {
     let strength = strength_of(password);
     ui.horizontal(|ui| {
-        ui.add(egui::Label::new("密码安全性:").small().weak());
+        ui.add(egui::Label::new(
+            egui::RichText::new("密码安全性:").small().weak(),
+        ));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(96.0, 6.0), egui::Sense::hover());
         let painter = ui.painter();
         let gap = 4.0;
