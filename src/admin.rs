@@ -335,6 +335,12 @@ impl AdminState {
         self.overlay = Some(Overlay::Register);
     }
 
+    /// 手动打开登录界面（已经有账户、当前没登录时用）
+    pub fn open_login(&mut self) {
+        self.login.clear();
+        self.overlay = Some(Overlay::Login);
+    }
+
     pub fn open_change(&mut self, username: Option<&str>) {
         self.change.clear();
         if let Some(name) = username {

@@ -103,6 +103,17 @@ fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
         }
     }
 
+    // 已经登录的人主动点开登录（切换账户）时得能退出去，不然就被关在这一页了
+    if admin.authenticated() {
+        ui.add_space(6.0);
+        if ui
+            .add_sized([FORM_W, 26.0], egui::Button::new("取消"))
+            .clicked()
+        {
+            admin.close_overlay();
+        }
+    }
+
     ui.add_space(8.0);
     ui.label(
         egui::RichText::new("登录后才能修改软件设置")

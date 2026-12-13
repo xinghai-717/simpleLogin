@@ -205,29 +205,43 @@ impl SettingsPage {
         ui.label(format!("内存占用: {mb}"));
     }
 
-    /// 安全 → 管理员：注册 / 更改账户
+    /// 安全 → 管理员：注册 / 登录 / 更改账户
+    ///
+    /// 注册、更改都属于「设密码把软件锁起来」的权力，只给 L3-Owner；
+    /// L1（学生）和 L2（老师）最多凭已有密码登录，不能自己开新账户。
     fn admin_section(
         &mut self,
         ui: &mut egui::Ui,
         admin: &mut AdminState,
         toast_manager: &mut ToastManager,
     ) {
+        let is_l3 = self.is_l3();
+
         ui.add(egui::Label::new(egui::RichText::new("安全").strong()));
         ui.add(egui::Label::new(egui::RichText::new("管理员").strong()));
 
         ui.horizontal(|ui| {
-            if ui
-                .button("注册管理员账户")
-                .on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置")
-                .clicked()
-            {
-                admin.open_register(toast_manager);
-            }
-            if ui.button("更改管理员账户").clicked() {
-                if admin.authenticated() {
-                    admin.open_change(None);
+            if !admin.has_accounts() {
+                // 还没注册过：只留注册入口，注册完这个按钮就消失
+                let resp = ui.add_enabled(
+                    is_l3,
+                    egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)),
+                );
+                if resp.clicked() {
+                    admin.open_register(toast_manager);
+                }
+                if is_l3 {
+                    resp.on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置");
                 } else {
-                    toast_manager.push(ToastLevel::Warning, "请先登录管理员账户");
+                    resp.on_hover_text("注册管理员账户需要 L3-Owner 授权");
+                }
+            } else {
+                // 已经有账户了：随时能重新登录（多账户时就是切换）
+                if ui.button("登录管理员账户").clicked() {
+                    admin.open_login();
+                }
+                if is_l3 && admin.authenticated() && ui.button("更改管理员账户").clicked() {
+                    admin.open_change(None);
                 }
             }
         });
@@ -247,6 +261,13 @@ impl SettingsPage {
                     .small()
                     .weak(),
             );
+            if !is_l3 {
+                ui.label(
+                    egui::RichText::new("注册管理员账户需要 L3-Owner 授权：导入上级授权后才能注册")
+                        .small()
+                        .weak(),
+                );
+            }
         }
 
         ui.label(
@@ -256,6 +277,11 @@ impl SettingsPage {
         );
     }
 
+    /// 当前授权是不是 L3-Owner（维护者）
+    fn is_l3(&self) -> bool {
+        matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner)
+    }
+
     /// 静态认证链接：填了就走这条地址认证，不再去撞探针（优先级最高）
     fn auth_url_section(
         &mut self,
@@ -263,7 +289,6 @@ impl SettingsPage {
         smp_config: &mut SmpConfig,
         toast_manager: &mut ToastManager,
     ) {
-        let mut changed = false;
         let mut persist = false;
 
         ui.horizontal(|ui| {
@@ -275,36 +300,33 @@ impl SettingsPage {
                     .hint_text("留空则按正常优先级认证")
                     .desired_width(width),
             );
-            let submitted =
-                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if edit.changed() {
-                changed = true;
-            }
-            if edit.lost_focus() || submitted {
+            if edit.lost_focus() {
                 persist = true;
             }
         });
 
-        if changed || persist {
-            let text = self.auth_url_text.trim().to_string();
-            smp_config.auth_url = if text.is_empty() { None } else { Some(text) };
-        }
+        // 只有内容真的变了才写盘、才弹提示：
+        // 点一下输入框又点空白处（内容没动）不该刷一句「已清空」，
+        // 顺便也挡住 egui 一趟多帧布局导致的重复提示。
         if persist {
-            match save_config(smp_config) {
-                Ok(_) => {
-                    let msg = match &smp_config.auth_url {
-                        Some(_) => "已保存静态认证链接，登录时将优先使用",
-                        None => "已清空静态认证链接，恢复自动获取",
-                    };
-                    tracing::info!(
-                        "静态认证链接{}",
-                        if smp_config.auth_url.is_some() { "已更新" } else { "已清空" }
-                    );
-                    toast_manager.push(ToastLevel::Success, msg);
-                }
-                Err(e) => {
-                    error!("静态认证链接保存失败: {}", e);
-                    toast_manager.push(ToastLevel::Error, "静态认证链接保存失败");
+            let text = self.auth_url_text.trim().to_string();
+            let next = if text.is_empty() { None } else { Some(text) };
+            if next != smp_config.auth_url {
+                smp_config.auth_url = next;
+                self.auth_url_text = smp_config.auth_url.clone().unwrap_or_default();
+                match save_config(smp_config) {
+                    Ok(_) => {
+                        let (msg, log) = match &smp_config.auth_url {
+                            Some(_) => ("已保存静态认证链接，登录时将优先使用", "已更新"),
+                            None => ("已清空静态认证链接，恢复自动获取", "已清空"),
+                        };
+                        tracing::info!("静态认证链接{}", log);
+                        toast_manager.push(ToastLevel::Success, msg);
+                    }
+                    Err(e) => {
+                        error!("静态认证链接保存失败: {}", e);
+                        toast_manager.push(ToastLevel::Error, "静态认证链接保存失败");
+                    }
                 }
             }
         }
@@ -420,8 +442,8 @@ impl SettingsPage {
             );
         }
 
-        // --- 管理员账户（授权后才出现）---
-        if mode::licensed() {
+        // --- 管理员账户（只有 L3-Owner 授权才出现，L1/L2 一律不给）---
+        if is_l3 {
             ui.add_space(6.0);
             admin_overlay::advanced_admin_controls(ui, admin, toast_manager);
         }
