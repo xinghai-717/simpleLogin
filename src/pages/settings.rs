@@ -27,6 +27,8 @@ pub struct SettingsPage {
     paste_text: String,
     /// 最近一次导入失败的原因
     import_error: Option<String>,
+    /// 「高级」里的内容是否展开，默认收起来
+    advanced_open: bool,
 }
 
 impl SettingsPage {
@@ -38,6 +40,7 @@ impl SettingsPage {
             license: license::load(),
             paste_text: String::new(),
             import_error: None,
+            advanced_open: false,
         }
     }
     pub fn ui(
@@ -181,6 +184,10 @@ impl SettingsPage {
         let mut action: Option<AdvancedAction> = None;
 
         ui.add(egui::Label::new(egui::RichText::new("高级").strong()));
+        ui.checkbox(&mut self.advanced_open, "启用高级选项");
+        if !self.advanced_open {
+            return;
+        }
         ui.add_space(2.0);
 
         // --- 运行模式 ---
