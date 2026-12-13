@@ -25,7 +25,7 @@ body:
     attributes:
       label: 软件版本
       description: 「设置 → 关于」里的版本号
-      placeholder: 2.2.2
+      placeholder: x.x.x
     validations:
       required: true
 
