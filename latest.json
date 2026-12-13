@@ -1,15 +1,15 @@
 {
-  "version": "2.2.6",
+  "version": "2.2.7",
   "force_update": false,
-  "pub_date": "2026-12-13T10:36:49Z",
-  "notes": "## SimpleLogin 2.2.6\n\n### 新增\n\n- **授权文件带等级了**：「设置 → 高级」导入授权后，在「授权人」上面会多一行「授权等级」，显示 `L1-User` / `L2-Admin` / `L3-Owner`\n  - `L1-User`：给学生用\n  - `L2-Admin`：给老师或其他高级人员用\n  - `L3-Owner`：只有维护者本人用\n- 签发时用 `license-gen --level L1|L2|L3` 指定（也认 `L1-User` 这种完整写法），不写默认 `L3-Owner`\n- 以前签发的授权没有等级字段，会按 `L3-Owner` 显示，不用重新签\n\n等级目前只做标注，不改变权限，方便你一眼看出这把钥匙给了谁。\n\nCloses #18",
+  "pub_date": "2026-12-13T11:21:03Z",
+  "notes": "## SimpleLogin 2.2.7\n\n### 新增\n\n- **云端 JSON 控制更新**：检查更新时先请求 `https://serverupdate.wrh6.qzz.io/simple_login`，服务端只要下发这样一份 JSON 就能决定发什么版本、从哪儿下载：\n\n  ```json\n  {\n    \"code\": 0,\n    \"data\": {\n      \"version_name\": \"Releases\",\n      \"version\": \"2.2.7\",\n      \"sha256\": \"…\",\n      \"release_note\": \"这个版本的说明\",\n      \"url\": \"https://…/simplelogin.exe\",\n      \"force_update\": false\n    }\n  }\n  ```\n\n- **更新公告**：`release_note` 会显示在下载 / 安装进度条下方，发版说明不用再靠用户自己去 Releases 翻\n- **`force_update` 可选**：写了 `true` 就按强制更新处理，不写当普通更新\n- 这个接口挂了（非 0 code、请求失败）会自动回落到原来的 `last.json`，旧链路不受影响；那个路径直接挂 `last.json` 也能用\n\n### 变更\n\n- 新的清单格式没有签名字段，所以清单本身不再校验 Ed25519，完整性靠 HTTPS + 包体 SHA-256：下载完照样比哈希、对不上就拒绝安装\n\nCloses #11",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "CNEtXKDBMzvfffemjj6asLAAT/bnygEcShHAeotfb9gptj04rfpY4jTZ/c0LWZmrwXYokiZfKCY6ZuDHVZKEBQ==",
-      "checksum": "sha256:cfedbafa172a571130a9a0089ebf121740777dda4d84dc68392feb1c3628ba20",
+      "signature": "Ko/0m8q0HHTQwW6P1GCbfjq0fW1QQyMqvKBvRoRzx3Dc7YtecIeALyWdrlqqt6pMcueBI4YqR0T/7t3vQCZiCw==",
+      "checksum": "sha256:c728d92ba7d74f85ec0acd693b0caff307829562c776e0b793d4b46550858271",
       "package_type": "binary",
-      "size": 36237312
+      "size": 36341760
     }
   }
 }
