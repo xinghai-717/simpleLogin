@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 下载最新版本
+    url: https://github.com/xinghai-717/simpleLogin/releases/latest
+    about: 装之前先来这里拿最新包，老版本的已知问题不再单独处理
+  - name: 更新日志
+    url: https://github.com/xinghai-717/simpleLogin/releases
+    about: 看看某个问题是不是已经在某个版本里修好了
