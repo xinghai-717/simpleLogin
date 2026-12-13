@@ -22,22 +22,25 @@ pub fn show_full(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastMan
     let top = ((full.height() - 380.0) * 0.5).max(12.0);
     ui.add_space(top);
 
-    // 整块居中，但块内部按左对齐排版：标题、标签、输入框都从同一条竖线起头
+    // 整块居中，但块内部按左对齐排版：标题、标签、输入框都从同一条竖线起头。
+    // 注意别把卡片直接塞进 horizontal，那样卡片会继承横向布局，所有行挤成一行。
     let content_w = FORM_W + 40.0;
     ui.horizontal(|ui| {
         let pad = ((ui.available_width() - content_w) * 0.5).max(0.0);
         ui.add_space(pad);
-        egui::Frame::group(ui.style())
-            .inner_margin(egui::Margin::same(20))
-            .show(ui, |ui| {
-                ui.set_width(FORM_W);
-                match overlay {
-                    Some(Overlay::Login) => login(ui, admin, toast),
-                    Some(Overlay::Register) => register(ui, admin, toast),
-                    Some(Overlay::Manage) => manage(ui, admin, toast),
-                    _ => {}
-                }
-            });
+        ui.vertical(|ui| {
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::same(20))
+                .show(ui, |ui| {
+                    ui.set_width(FORM_W);
+                    match overlay {
+                        Some(Overlay::Login) => login(ui, admin, toast),
+                        Some(Overlay::Register) => register(ui, admin, toast),
+                        Some(Overlay::Manage) => manage(ui, admin, toast),
+                        _ => {}
+                    }
+                });
+        });
     });
 }
 
