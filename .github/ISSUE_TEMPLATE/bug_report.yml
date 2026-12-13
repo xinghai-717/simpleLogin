@@ -6,10 +6,19 @@ body:
   - type: markdown
     attributes:
       value: |
-        提交前请先看一眼「设置 → 关于」的版本号，确认已经在用最新版。
-
         日志在应用「日志」页点「打开日志目录」就能找到，文件名形如 `simplelogin.log.2026-12-13`。
-        贴日志前请把账号、密码、学号之类的信息遮掉；日志里的时间是 **UTC**，比北京时间慢 8 小时。
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已经在用最新版本
+          required: true
+        - label: 我搜过现有 issue，没有重复
+          required: true
+        - label: 日志里已经去掉账号密码等个人信息
+          required: true
 
   - type: input
     id: version
@@ -102,15 +111,3 @@ body:
       render: text
     validations:
       required: true
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: 提交前确认
-      options:
-        - label: 我已经在用最新版本
-          required: true
-        - label: 我搜过现有 issue，没有重复
-          required: true
-        - label: 日志里已经去掉账号密码等个人信息
-          required: true
