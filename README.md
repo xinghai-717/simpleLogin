@@ -30,7 +30,8 @@ Windows 上的校园网认证客户端，用来替代浏览器里的锐捷 RG-SM
 
 ```
 %APPDATA%\SimpleLogin\runtime\config\smp.toml    账号列表、在线字段、各种开关
-%APPDATA%\SimpleLogin\logs\simplelogin.log.*     按天滚动的日志
+%APPDATA%\SimpleLogin\logs\yy-mm-dd_HH-mm-ss_SimpleLogin.log    一次启动一个文件，留最近 14 个
+%APPDATA%\SimpleLogin\license.key                调试授权（导入后才有）
 ```
 
 登录失败时还会把门户返回的页面存成 `login_stage1.html`、`login_stage2.html`，用浏览器打开就能看到到底返回了什么。
@@ -49,6 +50,22 @@ Windows 上的校园网认证客户端，用来替代浏览器里的锐捷 RG-SM
 4. POST 到 `commonauth`，`kind=preLogin`。有的门户会返回一个自动提交的中间页，这种情况只把该页自带的隐藏域再提交一次
 5. 成败不看页面文字，看 204 探针有没有放行。RG-SMP 的成功页和失败页用的是同一套模板，光看文字会误判
 
+## 调试模式
+
+发布包默认按发布模式跑，日志记到 INFO，联网状态下锁着账号设置。需要排查问题时可以在
+「设置 → 高级」里导入一份调试授权，切到调试模式：日志会记 DEBUG 级、日志页也能看到，
+联网时允许改账号设置。随手切换不用重新编包，切换后立刻生效。
+
+授权是一行文本（`<base64 载荷>.<base64 签名>`），Ed25519 签名，私钥只在本地
+`keys\license.key`，程序里编的是公钥，所以别人改 exe 也造不出能过验签的授权。
+载荷里带授权人、被授权人、授权信息和到期时间，界面照原样显示；到期后自动回落到发布模式。
+
+签发一份授权（不写 `--days` 就是永久）：
+
+```
+cargo run --bin license-gen -- --licensee "某某" --days 90 --note "联调期临时开放" --out license.key
+```
+
 ## 编译
 
 需要 Rust 1.98 以上和 MSVC 工具链。
@@ -65,13 +82,17 @@ release.bat 2.1.0
 
 更新说明放在 `tools\release-notes\<版本>.md`，会被写进清单。私钥不进仓库，只在本地 `keys\ed25519.key`。
 
-CI 只做兜底：推 master 编 debug 包，打 `v*` 标签才出 release。
+CI 只做兜底：推 master 编 debug 包（顺带编一遍 license-gen）。发版在 Actions 里手动跑
+Release 工作流并填版本号，构建在 master 上进行、tag 由 action 创建，这样发版缓存能跨版本复用。
 
 ## 目录
 
 ```
 src/smp/       认证：客户端、配置、RSA、表单解析
 src/pages/     界面：首页、账号、设置、日志、关于
+src/license.rs 调试授权：验签、到期判断、导入导出
+src/mode.rs    运行模式：调试 / 发布开关
+src/bin/       工具：license-gen（签发调试授权）
 src/           窗口、托盘、单实例、更新、日志初始化
 tools/         发布脚本与更新说明
 keys/          公钥（私钥本地保留）
