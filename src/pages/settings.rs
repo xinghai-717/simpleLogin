@@ -1,14 +1,32 @@
+use std::path::PathBuf;
 use eframe::egui;
 use tracing::error;
+use simple_login::license::{self, LicenseState};
+use simple_login::mode;
 use simple_login::smp::{save_config, SmpConfig};
 use crate::autostart;
 use crate::theme::AppTheme;
 use crate::widgets::{ToastLevel, ToastManager};
 
+/// 高级栏里这一帧发生的操作，等界面画完再统一执行，
+/// 免得在闭包里同时借用 self 和配置
+enum AdvancedAction {
+    ToggleDebug(bool),
+    ImportFile(PathBuf),
+    ImportText(String),
+    RemoveLicense,
+}
+
 pub struct SettingsPage {
     autostart_enabled: bool,
     minimize_on_autostart: bool,
     auto_login_enabled: bool,
+    /// 授权文件状态，导入/移除后就地刷新
+    license: LicenseState,
+    /// 粘贴导入用
+    paste_text: String,
+    /// 最近一次导入失败的原因
+    import_error: Option<String>,
 }
 
 impl SettingsPage {
@@ -17,6 +35,9 @@ impl SettingsPage {
             autostart_enabled: autostart::is_autostart_enabled().unwrap_or(false),
             minimize_on_autostart,
             auto_login_enabled,
+            license: license::load(),
+            paste_text: String::new(),
+            import_error: None,
         }
     }
     pub fn ui(
@@ -144,7 +165,259 @@ impl SettingsPage {
         });
 
         ui.separator();
+        self.advanced_section(ui, smp_config, toast_manager);
+
+        ui.separator();
         ui.label(format!("内存占用: {mb}"));
+    }
+
+    /// 高级：运行模式切换 + 调试授权
+    fn advanced_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        smp_config: &mut SmpConfig,
+        toast_manager: &mut ToastManager,
+    ) {
+        let mut action: Option<AdvancedAction> = None;
+
+        ui.add(egui::Label::new(egui::RichText::new("高级").strong()));
+        ui.add_space(2.0);
+
+        // --- 运行模式 ---
+        let debug = mode::is_debug();
+        let can_switch = mode::can_switch();
+        ui.horizontal(|ui| {
+            ui.label("运行模式:");
+            let color = if debug {
+                egui::Color32::from_rgb(243, 156, 18)
+            } else {
+                ui.visuals().weak_text_color()
+            };
+            ui.label(egui::RichText::new(mode::label(debug)).color(color).strong());
+            if !can_switch {
+                ui.label(
+                    egui::RichText::new("（当前版本需要授权才能切到调试）")
+                        .small()
+                        .weak(),
+                );
+            }
+        });
+
+        let mut want_debug = debug;
+        let toggle = ui
+            .add_enabled(can_switch, egui::Checkbox::new(&mut want_debug, "启用调试模式"))
+            .on_hover_text("调试模式会记录 DEBUG 级日志，并在联网状态下允许修改账号设置");
+        if toggle.changed() {
+            action = Some(AdvancedAction::ToggleDebug(want_debug));
+        }
+
+        if debug {
+            ui.label(
+                egui::RichText::new("调试模式已开启：日志页会显示 DEBUG 记录")
+                    .small()
+                    .color(egui::Color32::from_rgb(243, 156, 18)),
+            );
+        }
+
+        ui.add_space(6.0);
+
+        // --- 授权信息 ---
+        match &self.license {
+            LicenseState::Missing => {
+                ui.label(egui::RichText::new("尚未导入调试授权").weak());
+            }
+            LicenseState::Valid(claims) => {
+                egui::Grid::new("license_info_grid")
+                    .num_columns(2)
+                    .spacing([12.0, 4.0])
+                    .show(ui, |ui| {
+                        ui.label("授权人:");
+                        ui.label(claims.issuer.as_str());
+                        ui.end_row();
+
+                        ui.label("被授权人:");
+                        ui.label(claims.licensee.as_str());
+                        ui.end_row();
+
+                        if !claims.note.is_empty() {
+                            ui.label("授权信息:");
+                            ui.label(claims.note.as_str());
+                            ui.end_row();
+                        }
+
+                        ui.label("有效期:");
+                        let text = match claims.exp {
+                            None => "永久".to_string(),
+                            Some(exp) => match claims.remaining_days() {
+                                Some(days) => {
+                                    format!("{} 到期（还剩 {} 天）", license::format_time(exp), days)
+                                }
+                                None => license::format_time(exp),
+                            },
+                        };
+                        ui.label(text);
+                        ui.end_row();
+                    });
+            }
+            LicenseState::Expired(claims) => {
+                let exp = claims.exp.map(license::format_time).unwrap_or_default();
+                ui.colored_label(
+                    egui::Color32::from_rgb(231, 76, 60),
+                    format!("授权已于 {exp} 到期，调试模式已失效"),
+                );
+            }
+            LicenseState::Invalid(reason) => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(231, 76, 60),
+                    format!("授权文件无效: {reason}"),
+                );
+            }
+        }
+
+        if let Some(err) = &self.import_error {
+            ui.colored_label(egui::Color32::from_rgb(231, 76, 60), err);
+        }
+
+        // --- 导入 / 移除 ---
+        ui.horizontal(|ui| {
+            if ui
+                .button("导入授权文件…")
+                .on_hover_text("选择 license.key，或直接把文件拖到窗口里")
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("授权文件", &["key", "lic", "txt"])
+                    .pick_file()
+                {
+                    action = Some(AdvancedAction::ImportFile(path));
+                }
+            }
+
+            if !matches!(self.license, LicenseState::Missing) && ui.button("移除授权").clicked() {
+                action = Some(AdvancedAction::RemoveLicense);
+            }
+
+            if ui
+                .button("打开授权目录")
+                .on_hover_text(license::data_dir().display().to_string())
+                .clicked()
+            {
+                let _ = std::fs::create_dir_all(license::data_dir());
+                let _ = open::that(license::data_dir());
+            }
+        });
+
+        // 粘贴导入：授权就是一行文本，从聊天窗口里复制过来最省事
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 60.0).max(120.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.paste_text)
+                    .hint_text("或把授权内容粘贴到这里")
+                    .desired_width(width),
+            );
+            let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (submitted || ui.button("导入").clicked()) && !self.paste_text.trim().is_empty() {
+                action = Some(AdvancedAction::ImportText(self.paste_text.clone()));
+            }
+        });
+
+        // 拖拽导入
+        if let Some(path) = ui
+            .ctx()
+            .input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()))
+        {
+            action = Some(AdvancedAction::ImportFile(path));
+        }
+
+        match action {
+            None => {}
+            Some(AdvancedAction::ToggleDebug(on)) => {
+                if mode::set_debug(on) {
+                    smp_config.debug_mode = Some(on);
+                    if let Err(e) = save_config(smp_config) {
+                        error!("保存运行模式失败: {}", e);
+                        toast_manager.push(ToastLevel::Error, "保存设置失败");
+                    } else {
+                        tracing::info!("运行模式切换为{}", mode::label(on));
+                        toast_manager.push(
+                            ToastLevel::Success,
+                            if on { "已切换到调试模式" } else { "已切换到发布模式" },
+                        );
+                    }
+                } else {
+                    toast_manager.push(
+                        ToastLevel::Error,
+                        "没有有效的调试授权，无法开启调试模式",
+                    );
+                }
+            }
+            Some(AdvancedAction::ImportFile(path)) => match std::fs::read_to_string(&path) {
+                Ok(text) => self.apply_import(&text, smp_config, toast_manager),
+                Err(e) => {
+                    let msg = format!("读取授权文件失败: {e}");
+                    self.import_error = Some(msg.clone());
+                    toast_manager.push(ToastLevel::Error, msg);
+                }
+            },
+            Some(AdvancedAction::ImportText(text)) => {
+                self.apply_import(&text, smp_config, toast_manager)
+            }
+            Some(AdvancedAction::RemoveLicense) => match license::remove() {
+                Ok(_) => {
+                    self.license = LicenseState::Missing;
+                    mode::set_licensed(false);
+                    // release 包移除授权后就该回到发布模式；debug 包留着当前选择
+                    if !mode::build_is_debug() {
+                        mode::set_debug(false);
+                        smp_config.debug_mode = Some(false);
+                        let _ = save_config(smp_config);
+                    }
+                    tracing::info!("已移除调试授权");
+                    toast_manager.push(ToastLevel::Success, "已移除授权");
+                }
+                Err(e) => {
+                    let msg = format!("移除授权失败: {e}");
+                    self.import_error = Some(msg.clone());
+                    toast_manager.push(ToastLevel::Error, msg);
+                }
+            },
+        }
+    }
+
+    fn apply_import(
+        &mut self,
+        text: &str,
+        smp_config: &mut SmpConfig,
+        toast_manager: &mut ToastManager,
+    ) {
+        match license::import_text(text) {
+            Ok(claims) => {
+                self.license = license::state_from_text(text);
+                self.paste_text.clear();
+                self.import_error = None;
+                mode::set_licensed(true);
+                tracing::info!(
+                    "导入调试授权成功：授权人 {}，被授权人 {}，到期 {}",
+                    claims.issuer,
+                    claims.licensee,
+                    claims.exp.map(license::format_time).unwrap_or_else(|| "永久".to_string())
+                );
+                toast_manager.push(
+                    ToastLevel::Success,
+                    format!("授权导入成功，授权人: {}", claims.issuer),
+                );
+
+                // 之前选了调试模式的话，授权到位后直接生效
+                if smp_config.debug_mode == Some(true) && mode::set_debug(true) {
+                    toast_manager.push(ToastLevel::Info, "已按之前的设置切到调试模式");
+                }
+            }
+            Err(e) => {
+                self.import_error = Some(e.clone());
+                tracing::warn!("导入调试授权失败: {}", e);
+                toast_manager.push(ToastLevel::Error, format!("授权导入失败: {e}"));
+            }
+        }
     }
 }
 

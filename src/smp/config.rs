@@ -38,6 +38,10 @@ pub struct SmpConfig {
     /// 开机自启时不弹主窗口，直接缩到托盘。手动双击启动不受影响。
     #[serde(default = "default_true")]
     pub minimize_on_autostart: bool,
+    /// 用户选择的运行模式：Some(true)=调试，Some(false)=发布，None=按构建类型默认。
+    /// release 包里要真正生效还需要有效的调试授权，改了配置也没用。
+    #[serde(default)]
+    pub debug_mode: Option<bool>,
 }
 
 fn default_true() -> bool {
@@ -60,6 +64,7 @@ impl Default for SmpConfig {
             memory_refresh_interval_ms: 500,
             network_refresh_interval_ms: 5000,
             minimize_on_autostart: true,
+            debug_mode: None,
         }
     }
 }

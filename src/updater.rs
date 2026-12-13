@@ -5,6 +5,8 @@ use std::time::Duration;
 use crate::update_manager::{UpdateMessage, UpdateState};
 
 fn get_manifest_url() -> &'static str {
+    // 这里必须看编译期：debug 构建指向本地调试服务器，
+    // 反过来 release 包不能因为「切到调试模式」就跑去拉 localhost 的清单，那样更新会直接坏掉
     if cfg!(debug_assertions) {
         "http://localhost:8080/last.json"
     } else {

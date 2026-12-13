@@ -144,8 +144,8 @@ impl AccountPage {
                     ui.horizontal(|ui| {
                         let btn_width = (form_width - 8.0) / 2.0;
 
-                        // 在线时锁定账号修改；debug 构建（cargo build/run 不加 --release）放开
-                        let save_enable = !online || cfg!(debug_assertions);
+                        // 在线时锁定账号修改；调试模式（含授权解锁的 release 包）放开
+                        let save_enable = !online || simple_login::mode::is_debug();
 
                         ui.add_enabled_ui(save_enable, |ui| {
                             let btn_save = ui.add_sized([btn_width, 32.0], egui::Button::new("保存账号"));
@@ -223,9 +223,9 @@ impl AccountPage {
                         });
                     });
 
-                    if online && cfg!(debug_assertions) {
+                    if online && simple_login::mode::is_debug() {
                         ui.label(
-                            egui::RichText::new("debug 构建：在线状态下允许修改账号")
+                            egui::RichText::new("调试模式：在线状态下允许修改账号")
                                 .small()
                                 .color(ui.visuals().warn_fg_color),
                         );

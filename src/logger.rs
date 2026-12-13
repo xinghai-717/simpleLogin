@@ -4,23 +4,25 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tracing_appender::rolling;
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use tracing_subscriber::{fmt, prelude::*};
 
 /// 界面里保留的最大行数。超了就丢最早的非关键行，保证 WARN / ERROR 不会被刷掉。
 const MAX_LINES: usize = 1000;
 
-/// 日志级别。内存缓冲只收 INFO 及以上，DEBUG / TRACE 只进文件。
+/// 日志级别。内存缓冲只收 INFO 及以上，DEBUG 只在调试模式下显示，TRACE 一律丢掉。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LogLevel {
     Info,
     Warn,
     Error,
+    /// 只在调试模式下才有的细粒度记录
+    Debug,
 }
 
 impl LogLevel {
     /// 关键日志：缓冲区满时优先保留
     pub fn important(self) -> bool {
-        !matches!(self, LogLevel::Info)
+        matches!(self, LogLevel::Warn | LogLevel::Error)
     }
 }
 
@@ -86,7 +88,7 @@ impl LogStore {
             return;
         }
         let Some(level) = classify(&line) else {
-            // DEBUG / TRACE 以及其他噪声不进界面
+            // TRACE 和其他噪声不进界面（DEBUG 只在调试模式下才认得出来）
             return;
         };
 
@@ -194,13 +196,11 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
 
     // 级别策略：
     // - 依赖库只在 WARN 及以上出现，避免 reqwest / eframe 的 INFO 把我们的记录淹掉
-    // - 自己的 crate 发布版记 INFO，DEBUG 构建记 DEBUG
-    // - 发布版要临时抓细节，启动前设 SIMPLELOGIN_DEBUG_LOG=1
-    let filter = if cfg!(debug_assertions) || debug_log_requested() {
-        EnvFilter::new("warn,wgpu_core=error,wgpu_hal=error,simple_login=debug")
-    } else {
-        EnvFilter::new("warn,wgpu_core=error,wgpu_hal=error,simple_login=info")
-    };
+    //   （wgpu 的两个 crate 连 WARN 都太吵，压到 ERROR）
+    // - 自己的 crate：发布模式记 INFO，调试模式记 DEBUG
+    // 用 FilterFn 而不是 EnvFilter，是为了让级别跟着运行时开关走：
+    // 设置里切换调试模式后立刻生效，不必重启进程。
+    let filter = tracing_subscriber::filter::FilterFn::new(keep_event);
 
     let memory_writer = MemoryWriter(log_buffer);
 
@@ -212,6 +212,7 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
         .init();
 
     tracing::info!("日志系统就绪，文件: {}", log_dir.join(&file_name).display());
+    tracing::info!("运行模式: {}", if simple_login::mode::is_debug() { "调试" } else { "发布" });
 
     // 崩溃这类最关键的信息原本只打去 stderr，GUI 程序根本看不到，这里接管一下
     let default_hook = std::panic::take_hook();
@@ -223,14 +224,40 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
     guard
 }
 
+/// 逐条决定某个事件要不要记。调一次开关就换个结果，不需要重建 subscriber。
+fn keep_event(meta: &tracing::Metadata<'_>) -> bool {
+    use tracing::Level;
+
+    let level = *meta.level();
+    let target = meta.target();
+
+    if target.starts_with("wgpu_core") || target.starts_with("wgpu_hal") {
+        return level <= Level::ERROR;
+    }
+
+    if target.starts_with("simple_login") {
+        return match level {
+            Level::ERROR | Level::WARN | Level::INFO => true,
+            // 调试模式下才收 DEBUG；环境变量保留给「不想改配置只想临时抓一份」的场合
+            Level::DEBUG => simple_login::mode::is_debug() || debug_log_requested(),
+            Level::TRACE => false,
+        };
+    }
+
+    level <= Level::WARN
+}
+
 /// 发布版是否被显式要求输出 debug 日志（SIMPLELOGIN_DEBUG_LOG=1/true）
 fn debug_log_requested() -> bool {
-    std::env::var("SIMPLELOGIN_DEBUG_LOG")
-        .map(|v| {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(false)
+    static CACHED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CACHED.get_or_init(|| {
+        std::env::var("SIMPLELOGIN_DEBUG_LOG")
+            .map(|v| {
+                let v = v.trim();
+                v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+            })
+            .unwrap_or(false)
+    })
 }
 
 /// 按 tracing 的固定格式挑级别：`2026-12-11T00:50:57.278094Z  INFO module: msg`
@@ -245,6 +272,8 @@ fn classify(line: &str) -> Option<LogLevel> {
         Some(LogLevel::Warn)
     } else if head.contains(" INFO ") {
         Some(LogLevel::Info)
+    } else if head.contains(" DEBUG ") && simple_login::mode::is_debug() {
+        Some(LogLevel::Debug)
     } else {
         None
     }

@@ -74,6 +74,12 @@ fn main() {
 
     let mut fonts = egui::FontDefinitions::default();
     let log_buffer: logger::LogBuffer = Arc::new(Mutex::new(logger::LogStore::new()));
+
+    // 模式要在日志初始化之前定下来：日志级别跟着它走
+    let boot_config = simple_login::smp::load_config();
+    let license_state = simple_login::license::load();
+    simple_login::mode::init(boot_config.debug_mode, license_state.debug_unlocked());
+
     let _guard = logger::init_logging(log_buffer.clone());
     fonts.font_data.insert(
         "Noto Sans SC".to_string(),

@@ -44,7 +44,8 @@ jobs:
           cargo -V
 
       - name: 编译 debug
-        run: cargo build --bin simple_login --locked
+        # 连 license-gen 一起编，签发工具也归 CI 看着，免得它悄悄坏掉
+        run: cargo build --locked --bins
 
       - name: 整理产物并计算校验值
         shell: pwsh
