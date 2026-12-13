@@ -9,6 +9,7 @@ body:
       label: 确认
       options:
         - label: 我搜过现有 issue 和讨论，没有重复
+        - label: 我已下载安装过最新版本，并阅读了更新日志，确认新版本未实现此功能
         - label: 我没认真填写就提交了 issue，同意此 issue 被直接关闭
   - type: markdown
     attributes:

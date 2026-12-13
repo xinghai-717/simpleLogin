@@ -9,6 +9,7 @@ body:
       label: 确认
       options:
         - label: 我已经在用最新版本
+        - label: 我已详细阅读当前版本到最新版本的 Releases 更新日志
         - label: 我搜过现有 issue，没有重复
         - label: 日志里已经去掉账号密码等个人信息
         - label: 我没认真填写就提交了 issue，同意此 issue 被直接关闭

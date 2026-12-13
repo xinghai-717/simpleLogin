@@ -87,12 +87,16 @@ jobs:
             const PLACEHOLDER_TITLE = '请修改此处为issue标题';
             const ADMIT_PHRASE = '我没认真填写就提交了 issue，同意此 issue 被直接关闭';
 
-            // 模板里必须勾的确认项（问题反馈三条、功能建议一条）。
+            // 模板里必须勾的确认项，问题反馈和功能建议各一套。
             // 只要出现在正文里就是「- [ ]」未勾选，说明提交前根本没对照着看一眼。
-            const REQUIRED_CHECKS = [
+            const BUG_REQUIRED_CHECKS = [
               '我已经在用最新版本',
+              '我已详细阅读当前版本到最新版本的 Releases 更新日志',
               '我搜过现有 issue，没有重复',
               '日志里已经去掉账号密码等个人信息',
+            ];
+            const FEATURE_REQUIRED_CHECKS = [
+              '我已下载安装过最新版本，并阅读了更新日志，确认新版本未实现此功能',
               '我搜过现有 issue 和讨论，没有重复',
             ];
 
@@ -140,7 +144,7 @@ jobs:
               const scene = sectionValue(body, '出问题的功能');
               const latestVersionOptional = scene.includes('更新');
 
-              for (const phrase of REQUIRED_CHECKS) {
+              for (const phrase of [...BUG_REQUIRED_CHECKS, ...FEATURE_REQUIRED_CHECKS]) {
                 if (latestVersionOptional && phrase === '我已经在用最新版本') continue;
                 if (checkState(body, phrase) === 'unchecked') {
                   reasons.push(`没有勾选「${phrase}」`);
