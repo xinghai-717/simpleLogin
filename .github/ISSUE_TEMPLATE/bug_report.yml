@@ -1,6 +1,6 @@
 name: 问题反馈
 description: 登录失败、界面异常、崩溃等，用这个模板
-title: "[Bug] "
+title: "[请修改此处为issue标题，否则你的issue将可能被自动关闭]"
 labels: ["bug"]
 body:
   - type: markdown
