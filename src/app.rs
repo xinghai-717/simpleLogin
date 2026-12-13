@@ -144,7 +144,7 @@ fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     let size = ctx
         .input(|i| i.viewport().inner_rect)
         .map(|rect| rect.size())
-        .unwrap_or(egui::vec2(545.0, 355.0));
+        .unwrap_or(egui::vec2(690.0, 440.0));
     Some(egui::pos2(
         ((monitor.x - size.x) * 0.5).max(0.0),
         ((monitor.y - size.y) * 0.42).max(0.0),

@@ -33,7 +33,7 @@ fn load_icon() -> egui::IconData {
 fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(Arc::new(load_icon()))
-        .with_inner_size([545.0, 355.0])
+        .with_inner_size([690.0, 440.0])
         .with_maximize_button(false)
         .with_visible(false);
 

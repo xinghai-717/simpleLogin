@@ -129,17 +129,67 @@ pub fn log_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("logs"))
 }
 
+/// 每次启动生成一个新的日志文件名：`yy-mm-dd_HH-mm-ss_SimpleLogin.log`
+///
+/// 原来按天滚动，一天里多次启动都写同一个文件，排查时对不上具体时刻；
+/// 文件名里带时分秒后一次启动一个文件。注意 Windows 不允许文件名带冒号，
+/// 所以时间部分用连字符分隔。
+fn log_file_name() -> String {
+    let now = time::OffsetDateTime::now_local()
+        .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    format!(
+        "{:02}-{:02}-{:02}_{:02}-{:02}-{:02}_SimpleLogin.log",
+        now.year().rem_euclid(100),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+/// 只留最近 14 个日志文件，旧的按修改时间删掉
+fn prune_old_logs(dir: &std::path::Path) {
+    const KEEP: usize = 14;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .ends_with("_SimpleLogin.log")
+        })
+        .filter_map(|e| {
+            let modified = e.metadata().ok()?.modified().ok()?;
+            Some((modified, e.path()))
+        })
+        .collect();
+
+    if files.len() <= KEEP {
+        return;
+    }
+
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(KEEP) {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
 pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::WorkerGuard {
     let log_dir = log_dir();
     std::fs::create_dir_all(&log_dir).ok();
 
-    // 按天滚动文件输出，只留最近 14 天，免得日志目录越堆越大
+    // 一次启动一个文件，不再按天合并
+    let file_name = log_file_name();
     let file_appender = rolling::Builder::new()
-        .rotation(rolling::Rotation::DAILY)
-        .filename_prefix("simplelogin.log")
-        .max_log_files(14)
+        .rotation(rolling::Rotation::NEVER)
+        .filename_prefix(&file_name)
         .build(&log_dir)
         .unwrap_or_else(|_| rolling::daily(&log_dir, "simplelogin.log"));
+    prune_old_logs(&log_dir);
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
 
     // 级别策略：
@@ -161,7 +211,7 @@ pub fn init_logging(log_buffer: LogBuffer) -> tracing_appender::non_blocking::Wo
         .with(filter)
         .init();
 
-    tracing::info!("日志系统就绪，目录: {}", log_dir.display());
+    tracing::info!("日志系统就绪，文件: {}", log_dir.join(&file_name).display());
 
     // 崩溃这类最关键的信息原本只打去 stderr，GUI 程序根本看不到，这里接管一下
     let default_hook = std::panic::take_hook();
