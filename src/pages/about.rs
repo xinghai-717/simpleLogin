@@ -212,10 +212,18 @@ impl AboutPage {
                     // 手动模式：等待用户主动点击
                     ui.label("是否立即重启以应用更新？");
                     if ui.button("立即重启").clicked() {
-                        if let Some(update) = update_manager.pending_update.take() {
-                            let _ = update.restart_with(|ctx| {
-                                ctx.before_exit(|| {});
-                            });
+                        if let Some(_update) = update_manager.pending_update.take() {
+                            // 不用 shipup 的 restart_with：那条路会闪一个 cmd/ping 黑框
+                            match crate::restart::schedule_restart_after_install() {
+                                Ok(()) => {
+                                    tracing::info!("更新安装完成，正在重启以应用新版本");
+                                    std::process::exit(0);
+                                }
+                                Err(e) => {
+                                    tracing::error!("重启失败：{e}");
+                                    update_manager.state = UpdateState::Error(e);
+                                }
+                            }
                         }
                     }
                 }

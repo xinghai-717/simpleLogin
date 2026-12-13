@@ -485,15 +485,21 @@ impl eframe::App for MyApp {
         if let Some(start_time) = self.auto_restart_countdown {
             if start_time.elapsed() > Duration::from_secs(3) {
                 self.auto_restart_countdown = None;
-                if let Some(update) = self.update_manager.pending_update.take() {
-                    // 执行重启
-                    let result = update.restart_with(|ctx| { ctx.before_exit(|| {}); });
-                    if result.is_err() {
-                        self.toast_manager.push(ToastLevel::Error, "自动重启失败，请稍后重试。");
-                        // 失败后回退状态，否则程序会一直卡在“正在重启”的假象中
-                        self.update_manager.state = UpdateState::Idle;
-                        self.update_manager.is_auto_restart = false;
-                        self.last_update_state = UpdateState::Idle;
+                if let Some(_update) = self.update_manager.pending_update.take() {
+                    // 执行重启。不用 shipup 的 restart_with，避免闪一个 cmd/ping 黑框
+                    match crate::restart::schedule_restart_after_install() {
+                        Ok(()) => {
+                            tracing::info!("更新安装完成，正在重启以应用新版本");
+                            std::process::exit(0);
+                        }
+                        Err(e) => {
+                            tracing::error!("自动重启失败：{e}");
+                            self.toast_manager.push(ToastLevel::Error, "自动重启失败，请稍后重试。");
+                            // 失败后回退状态，否则程序会一直卡在“正在重启”的假象中
+                            self.update_manager.state = UpdateState::Error(e);
+                            self.update_manager.is_auto_restart = false;
+                            self.last_update_state = UpdateState::Idle;
+                        }
                     }
                 }
             } else {

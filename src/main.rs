@@ -11,6 +11,7 @@ mod autostart;
 mod auto_login_manager;
 mod update_manager;
 mod single_instance;
+mod restart;
 
 use std::sync::{Arc, Mutex};
 use eframe::egui;
