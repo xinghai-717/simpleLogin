@@ -52,13 +52,13 @@ pub fn set_licensed(licensed: bool) {
     LICENSED.store(licensed, Ordering::Relaxed);
 }
 
-/// 切换模式，返回实际生效的值。没有权限时返回 false 且不改状态。
+/// 切换模式，返回是否切换成功（不是返回当前值：关掉调试也是成功的一种）
 pub fn set_debug(on: bool) -> bool {
     if on && !can_switch() {
         return false;
     }
     DEBUG.store(on, Ordering::Relaxed);
-    on
+    true
 }
 
 /// 界面上显示的名字
