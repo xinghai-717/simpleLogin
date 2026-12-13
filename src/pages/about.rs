@@ -123,8 +123,8 @@ impl AboutPage {
         match &update_manager.state {
             UpdateState::Idle => {
                 if ui.button("检查更新").clicked() {
-                    // 手动模式传 false
-                    update_manager.start_check(false);
+                    // 手动模式：用户主动点的，一定下载，但不自动重启
+                    update_manager.start_check(true, false);
                 }
             }
             UpdateState::Checking => {
@@ -250,6 +250,23 @@ impl AboutPage {
                 ui.label("当前已是最新版本。");
                 if ui.button("再次检查").clicked() {
                     update_manager.state = UpdateState::Idle;
+                }
+            }
+            UpdateState::Available { version } => {
+                ui.colored_label(
+                    egui::Color32::from_rgb(230, 126, 34),
+                    format!("发现新版本 v{version}"),
+                );
+                ui.label(
+                    egui::RichText::new("自动更新已关闭，需要手动更新。")
+                        .size(12.0)
+                        .weak(),
+                );
+                show_release_notes(ui, update_manager.release_notes.as_deref());
+                ui.add_space(6.0);
+                if ui.button("立即更新").clicked() {
+                    update_manager.state = UpdateState::Idle;
+                    update_manager.start_check(true, false);
                 }
             }
             UpdateState::Error(e) => {

@@ -38,6 +38,10 @@ pub struct SmpConfig {
     /// 开机自启时不弹主窗口，直接缩到托盘。手动双击启动不受影响。
     #[serde(default = "default_true")]
     pub minimize_on_autostart: bool,
+    /// 自动更新：勾着就发现新版本后直接后台下载安装，取消则只检查并提示。
+    /// 只有 L3-Owner 授权能改这个开关，改不动的环境按默认 true 走。
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     /// 用户选择的运行模式：Some(true)=调试，Some(false)=发布，None=按构建类型默认。
     /// release 包里要真正生效还需要有效的调试授权，改了配置也没用。
     #[serde(default)]
@@ -64,6 +68,7 @@ impl Default for SmpConfig {
             memory_refresh_interval_ms: 500,
             network_refresh_interval_ms: 5000,
             minimize_on_autostart: true,
+            auto_update: true,
             debug_mode: None,
         }
     }

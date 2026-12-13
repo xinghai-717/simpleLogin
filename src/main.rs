@@ -5,6 +5,7 @@ mod theme;
 mod pages;
 mod widgets;
 mod logger;
+mod admin;
 mod updater;
 mod tray;
 mod autostart;

@@ -3,6 +3,7 @@ pub mod account;
 pub mod settings;
 pub mod about;
 pub mod logs;
+pub mod admin_overlay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {

@@ -2,3 +2,6 @@
 /.idea
 /keys/*.key
 /dist
+# 本地签发的测试授权和 Python 缓存
+/tools/*.key
+__pycache__/

@@ -797,33 +797,41 @@ pub fn fetch_captcha(client: &Client, prepared: &LoginPrepared) -> Result<Vec<u8
 }
 
 pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepared, LoginResult> {
-    // 1) 探测拦截，拿到带签名的认证入口（里面含 s / id / serialno 等会话参数）
-    let intercept_url = match get_intercept_url() {
-        Ok(None) => return Err(LoginResult::AlreadyOnline),
-        Ok(Some(url)) => url,
-        Err(e) => {
-            // 探针被中间设备吞掉/掐断时，先试内置的默认认证地址（带完整参数的那条），
-            // 再退回门户根地址拼 /smp/portal
-            let builtin = params
-                .default_auth_url
-                .clone()
-                .filter(|s| !s.trim().is_empty())
-                .or_else(|| Some(DEFAULT_AUTH_URL.to_string()).filter(|s| !s.is_empty()));
-            match builtin {
-                Some(url) => {
-                    tracing::warn!("公网探针不可用（{e}），改用内置默认认证地址: {url}");
-                    url
-                }
-                None => {
-                    let origin = params
-                        .portal_origin
-                        .clone()
-                        .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
-                    tracing::warn!("公网探针不可用（{e}），改用门户地址直连: {origin}");
-                    format!("{origin}{PORTAL_PATH}")
+    // 0) 设置里手填的「静态认证链接」优先级最高：网络环境诡异、探针被吞时只能靠它。
+    //    填了就别再去撞探针，直接拿这条地址走后续流程。
+    let static_url = params
+        .default_auth_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let intercept_url = match static_url {
+        Some(url) => {
+            tracing::info!("使用静态认证链接: {url}");
+            url.to_string()
+        }
+        None => match get_intercept_url() {
+            Ok(None) => return Err(LoginResult::AlreadyOnline),
+            Ok(Some(url)) => url,
+            Err(e) => {
+                // 探针被中间设备吞掉/掐断时，先试内置的默认认证地址（带完整参数的那条），
+                // 再退回门户根地址拼 /smp/portal
+                let builtin = Some(DEFAULT_AUTH_URL.to_string()).filter(|s| !s.is_empty());
+                match builtin {
+                    Some(url) => {
+                        tracing::warn!("公网探针不可用（{e}），改用内置默认认证地址: {url}");
+                        url
+                    }
+                    None => {
+                        let origin = params
+                            .portal_origin
+                            .clone()
+                            .unwrap_or_else(|| DEFAULT_PORTAL.to_string());
+                        tracing::warn!("公网探针不可用（{e}），改用门户地址直连: {origin}");
+                        format!("{origin}{PORTAL_PATH}")
+                    }
                 }
             }
-        }
+        },
     };
 
     let intercept = match Url::parse(&intercept_url) {

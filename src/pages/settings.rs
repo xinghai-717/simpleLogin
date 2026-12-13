@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use eframe::egui;
 use tracing::error;
-use simple_login::license::{self, LicenseState};
+use simple_login::license::{self, Level, LicenseState};
 use simple_login::mode;
 use simple_login::smp::{save_config, SmpConfig};
 use crate::autostart;
+use crate::admin::AdminState;
+use crate::pages::admin_overlay;
 use crate::theme::AppTheme;
 use crate::widgets::{ToastLevel, ToastManager};
 
@@ -29,18 +31,24 @@ pub struct SettingsPage {
     import_error: Option<String>,
     /// 「高级」里的内容是否展开，默认收起来
     advanced_open: bool,
+    /// 静态认证链接的输入缓冲，失焦/回车时才落盘
+    auth_url_text: String,
+    /// 自动更新开关（要 L3 授权才能改）
+    auto_update: bool,
 }
 
 impl SettingsPage {
-    pub fn new(auto_login_enabled: bool, minimize_on_autostart: bool) -> Self {
+    pub fn new(config: &SmpConfig) -> Self {
         Self {
             autostart_enabled: autostart::is_autostart_enabled().unwrap_or(false),
-            minimize_on_autostart,
-            auto_login_enabled,
+            minimize_on_autostart: config.minimize_on_autostart,
+            auto_login_enabled: config.auto_login,
             license: license::load(),
             paste_text: String::new(),
             import_error: None,
             advanced_open: false,
+            auth_url_text: config.auth_url.clone().unwrap_or_default(),
+            auto_update: config.auto_update,
         }
     }
     pub fn ui(
@@ -50,6 +58,7 @@ impl SettingsPage {
         memory: &Option<u64>,
         toast_manager: &mut ToastManager,
         smp_config: &mut SmpConfig,
+        admin: &mut AdminState,
     ) {
         let mb = memory
             .map(|b| format!("{:.1} MB", b as f64 / 1024.0 /1024.0))
@@ -135,6 +144,8 @@ impl SettingsPage {
             }
         }
 
+        self.auth_url_section(ui, smp_config, toast_manager);
+
         ui.horizontal(|ui| {
             ui.label("内存监控间隔:");
 
@@ -168,10 +179,137 @@ impl SettingsPage {
         });
 
         ui.separator();
-        self.advanced_section(ui, smp_config, toast_manager);
+        self.admin_section(ui, admin, toast_manager);
+
+        ui.separator();
+        self.advanced_section(ui, smp_config, toast_manager, admin);
 
         ui.separator();
         ui.label(format!("内存占用: {mb}"));
+    }
+
+    /// 安全 → 管理员：注册 / 更改账户
+    fn admin_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        admin: &mut AdminState,
+        toast_manager: &mut ToastManager,
+    ) {
+        ui.add(egui::Label::new(egui::RichText::new("安全").strong()));
+        ui.add(egui::Label::new(egui::RichText::new("管理员").strong()));
+
+        ui.horizontal(|ui| {
+            if ui
+                .button("注册管理员账户")
+                .on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置")
+                .clicked()
+            {
+                admin.open_register(toast_manager);
+            }
+            if ui.button("更改管理员账户").clicked() {
+                if admin.authenticated() {
+                    admin.open_change(None);
+                } else {
+                    toast_manager.push(ToastLevel::Warning, "请先登录管理员账户");
+                }
+            }
+        });
+
+        if admin.has_accounts() {
+            let status = match &admin.active_user {
+                Some(user) => format!("当前管理员:{user}"),
+                None => "当前未登录管理员账户".to_string(),
+            };
+            ui.label(egui::RichText::new(status).small().weak());
+            if let Some(note) = &admin.license_login_note {
+                ui.label(egui::RichText::new(note.as_str()).small().weak());
+            }
+        } else {
+            ui.label(
+                egui::RichText::new("尚未注册管理员账户")
+                    .small()
+                    .weak(),
+            );
+        }
+
+        ui.label(
+            egui::RichText::new("Tip:如果忘记了管理员账户密码,请联系软件管理员.")
+                .small()
+                .weak(),
+        );
+    }
+
+    /// 静态认证链接：填了就走这条地址认证，不再去撞探针（优先级最高）
+    fn auth_url_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        smp_config: &mut SmpConfig,
+        toast_manager: &mut ToastManager,
+    ) {
+        let mut changed = false;
+        let mut persist = false;
+
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.add(egui::Label::new("静态认证链接:").selectable(false));
+            let width = (ui.available_width() - 4.0).max(120.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut self.auth_url_text)
+                    .hint_text("留空则按正常优先级认证")
+                    .desired_width(width),
+            );
+            let submitted =
+                edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if edit.changed() {
+                changed = true;
+            }
+            if edit.lost_focus() || submitted {
+                persist = true;
+            }
+        });
+
+        if changed || persist {
+            let text = self.auth_url_text.trim().to_string();
+            smp_config.auth_url = if text.is_empty() { None } else { Some(text) };
+        }
+        if persist {
+            match save_config(smp_config) {
+                Ok(_) => {
+                    let msg = match &smp_config.auth_url {
+                        Some(_) => "已保存静态认证链接，登录时将优先使用",
+                        None => "已清空静态认证链接，恢复自动获取",
+                    };
+                    tracing::info!(
+                        "静态认证链接{}",
+                        if smp_config.auth_url.is_some() { "已更新" } else { "已清空" }
+                    );
+                    toast_manager.push(ToastLevel::Success, msg);
+                }
+                Err(e) => {
+                    error!("静态认证链接保存失败: {}", e);
+                    toast_manager.push(ToastLevel::Error, "静态认证链接保存失败");
+                }
+            }
+        }
+
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.label(
+                egui::RichText::new(
+                    "Tip:如果软件无法进行认证操作，则您可以尝试在浏览器中手动获取认证链接，并输入到「静态认证链接」输入框中",
+                )
+                .small()
+                .weak(),
+            );
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(20.0);
+            ui.label(
+                egui::RichText::new("警告:此认证链接仅限于本次网络连接和本台设备，切勿用于其他设备!!!")
+                    .small()
+                    .color(egui::Color32::from_rgb(214, 122, 22)),
+            );
+        });
     }
 
     /// 高级：运行模式切换 + 调试授权
@@ -180,6 +318,7 @@ impl SettingsPage {
         ui: &mut egui::Ui,
         smp_config: &mut SmpConfig,
         toast_manager: &mut ToastManager,
+        admin: &mut AdminState,
     ) {
         let mut action: Option<AdvancedAction> = None;
 
@@ -211,6 +350,44 @@ impl SettingsPage {
         });
 
         let mut want_debug = debug;
+
+        // --- 自动更新（只有 L3-Owner 授权能改）---
+        let is_l3 = matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner);
+        let mut auto_update = self.auto_update;
+        let auto_resp = ui
+            .add_enabled(is_l3, egui::Checkbox::new(&mut auto_update, "自动更新"))
+            .on_hover_text("勾选：发现新版本后自动后台下载并安装；取消：只提示有新版本，不下载");
+        if auto_resp.changed() {
+            self.auto_update = auto_update;
+            smp_config.auto_update = auto_update;
+            match save_config(smp_config) {
+                Ok(_) => {
+                    tracing::info!("自动更新已{}", if auto_update { "开启" } else { "关闭" });
+                    toast_manager.push(
+                        ToastLevel::Success,
+                        if auto_update {
+                            "已开启自动更新"
+                        } else {
+                            "已关闭自动更新，之后只在发现新版本时提示"
+                        },
+                    );
+                }
+                Err(e) => {
+                    error!("自动更新开关保存失败: {}", e);
+                    self.auto_update = !auto_update;
+                    smp_config.auto_update = self.auto_update;
+                    toast_manager.push(ToastLevel::Error, "保存设置失败");
+                }
+            }
+        }
+        if !is_l3 {
+            ui.label(
+                egui::RichText::new("自动更新需要 L3-Owner 授权才能修改：导入上级授权后可调")
+                    .small()
+                    .weak(),
+            );
+        }
+
         let toggle = ui
             .add_enabled(can_switch, egui::Checkbox::new(&mut want_debug, "启用调试模式"))
             .on_hover_text("调试模式会记录 DEBUG 级日志，并在联网状态下允许修改账号设置");
@@ -224,6 +401,12 @@ impl SettingsPage {
                     .small()
                     .color(egui::Color32::from_rgb(243, 156, 18)),
             );
+        }
+
+        // --- 管理员账户（授权后才出现）---
+        if mode::licensed() {
+            ui.add_space(6.0);
+            admin_overlay::advanced_admin_controls(ui, admin, toast_manager);
         }
 
         ui.add_space(6.0);

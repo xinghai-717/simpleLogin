@@ -52,6 +52,8 @@ pub enum UpdateState {
     Checking,
     /// 已是最新版本
     UpToDate,
+    /// 发现新版本但没下载（用户关掉了自动更新，只提示）
+    Available { version: String },
     /// 正在下载
     Downloading {
         /// 百分比 0.0 - 100.0
@@ -136,7 +138,7 @@ impl UpdateManager {
         false
     }
 
-    pub fn start_check(&mut self, auto_restart: bool) {
+    pub fn start_check(&mut self, auto_download: bool, auto_restart: bool) {
         if self.update_rx.is_some() { return; }
 
         self.is_auto_restart = auto_restart;
@@ -153,7 +155,7 @@ impl UpdateManager {
         let cancel = self.cancel_flag.clone();
 
         std::thread::spawn(move || {
-            run_update_worker(tx, cancel, auto_restart);
+            run_update_worker(tx, cancel, auto_download);
         });
     }
 
@@ -178,7 +180,10 @@ impl UpdateManager {
                             // 只有终态才清理通道
                             if matches!(
                                 self.state,
-                                UpdateState::Error(_) | UpdateState::UpToDate | UpdateState::Cancelled
+                                UpdateState::Error(_)
+                                    | UpdateState::UpToDate
+                                    | UpdateState::Available { .. }
+                                    | UpdateState::Cancelled
                             ) {
                                 self.update_rx = None;
                             }

@@ -84,7 +84,7 @@ fn get_manifest_url() -> &'static str {
 pub fn run_update_worker(
     tx: std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: Arc<AtomicBool>,
-    _auto_restart: bool, // 内部不再需要这个参数了
+    auto_download: bool,
 ) {
     let _ = tx.send(UpdateMessage::State(UpdateState::Checking));
 
@@ -136,6 +136,16 @@ pub fn run_update_worker(
             let _ = tx.send(UpdateMessage::Notes(
                 update.notes().map(|s| s.to_string()),
             ));
+
+            // 用户关掉了自动更新：只报一声，别偷偷下载安装
+            if !auto_download {
+                tracing::info!("自动更新已关闭，仅提示新版本 {}", update.version());
+                let _ = tx.send(UpdateMessage::State(UpdateState::Available {
+                    version: update.version().to_string(),
+                }));
+                return;
+            }
+
             // 发现新版本
             let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
                 progress: 0.0,

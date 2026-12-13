@@ -5,9 +5,11 @@ use eframe::glow::Context;
 use sysinfo::{get_current_pid, System, ProcessesToUpdate, ProcessRefreshKind, Pid};
 use simple_login::smp::{do_logout, save_config, AuthStatus};
 use crate::logger::LogBuffer;
+use crate::admin::{AdminState, Overlay};
 use crate::widgets::*;
 use crate::pages::about::AboutPage;
 use crate::pages::account::AccountPage;
+use crate::pages::admin_overlay;
 use crate::pages::home::HomePage;
 use crate::pages::logs::LogPage;
 use crate::pages::settings::SettingsPage;
@@ -90,6 +92,8 @@ pub struct MyApp {
     auto_restart_countdown: Option<Instant>,
     /// 单实例句柄：持有互斥体，并接收其他进程发来的“激活窗口”通知
     single_instance: Instance,
+    /// 管理员账户：登录、注册、超时锁定
+    admin: AdminState,
 }
 
 /// 当前 Unix 时间戳（秒）
@@ -223,7 +227,7 @@ impl MyApp {
             current_page: Page::default(),
             home: HomePage::new(config.portal_origin.clone()),
             account: AccountPage::new(&config),
-            settings: SettingsPage::new(config.auto_login, config.minimize_on_autostart),
+            settings: SettingsPage::new(&config),
             log: LogPage::default(),
             about: AboutPage::default(),
             log_buffer,
@@ -236,6 +240,7 @@ impl MyApp {
             last_update_state: UpdateState::Idle,
             auto_restart_countdown: None,
             single_instance,
+            admin: AdminState::new(),
         }
     }
 
@@ -361,6 +366,29 @@ impl eframe::App for MyApp {
         self.refresh_memory_if_needed();
         self.refresh_network_status_async(ctx);
 
+        // 管理员账户：有人动鼠标键盘就算“在用”，闲置到点自动锁回去
+        if self.admin.authenticated() {
+            let active = ctx.input(|i| {
+                i.pointer.any_down()
+                    || i.events.iter().any(|e| {
+                        matches!(
+                            e,
+                            egui::Event::Key { .. }
+                                | egui::Event::Text(_)
+                                | egui::Event::PointerButton { .. }
+                                | egui::Event::MouseWheel { .. }
+                        )
+                    })
+            });
+            if active {
+                self.admin.touch();
+            }
+        }
+        self.admin.tick();
+        if self.admin.overlay.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+
         let is_offline = matches!(self.home.status, Some(AuthStatus::Offline { .. }));
         let is_online = matches!(self.home.status, Some(AuthStatus::Online));
         if is_online && self.auto_login_manager.state == AutoLoginState::Suspended {
@@ -420,7 +448,7 @@ impl eframe::App for MyApp {
                         .map(|t| now.saturating_sub(t) / 3600)
                         .unwrap_or(999)
                 );
-                self.update_manager.start_check(true);
+                self.update_manager.start_check(self.smp_config.auto_update, true);
             }
         }
         self.update_manager.tick(ctx);
@@ -447,6 +475,15 @@ impl eframe::App for MyApp {
                 UpdateState::UpToDate => {
                     // 检查成功且没有新版本，同样算一次有效检查
                     tracing::info!("更新检查完成：已是最新版本");
+                    self.mark_update_checked();
+                }
+                UpdateState::Available { version } => {
+                    // 关掉自动更新后只提示，不下载
+                    tracing::info!("发现新版本 {version}，自动更新已关闭，仅提示");
+                    self.toast_manager.push(
+                        ToastLevel::Info,
+                        format!("发现新版本 {version}，自动更新已关闭，可在「关于」页手动更新"),
+                    );
                     self.mark_update_checked();
                 }
                 UpdateState::Cancelled => {
@@ -580,6 +617,19 @@ impl eframe::App for MyApp {
             }
         }
 
+        // 管理员登录/注册/管理：整窗覆盖，左侧导航也不给点
+        if self.admin.overlay.is_some_and(Overlay::is_full) {
+            egui::CentralPanel::default().show(ui, |ui| {
+                admin_overlay::show_full(ui, &mut self.admin, &mut self.toast_manager);
+            });
+            return;
+        }
+
+        // 离开了设置页就把「更改管理员账户」收起来，别让它跟着跑到别的页面上
+        if self.admin.overlay == Some(Overlay::Change) && self.current_page != Page::Settings {
+            self.admin.close_overlay();
+        }
+
         egui::Panel::left("nav_panel")
             .resizable(false)
             .default_size(140.0)
@@ -601,6 +651,11 @@ impl eframe::App for MyApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            // 更改管理员账户只盖内容区，左边导航还能看到
+            if self.admin.overlay == Some(Overlay::Change) {
+                admin_overlay::show_change(ui, &mut self.admin, &mut self.toast_manager);
+                return;
+            }
             match self.current_page {
                 Page::Home => self.home.ui(
                     ui,
@@ -618,6 +673,7 @@ impl eframe::App for MyApp {
                         &self.memory,
                         &mut self.toast_manager,
                         &mut self.smp_config,
+                        &mut self.admin,
                     ),
                 Page::Logs => self.log.ui(ui, &self.log_buffer),
                 Page::About => self.about.ui(ui, &mut self.toast_manager, &mut self.update_manager),
