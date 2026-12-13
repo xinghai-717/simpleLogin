@@ -13,11 +13,8 @@ body:
       label: 确认
       options:
         - label: 我已经在用最新版本
-          required: true
         - label: 我搜过现有 issue，没有重复
-          required: true
         - label: 日志里已经去掉账号密码等个人信息
-          required: true
         - label: 我没认真填写就提交了 issue，同意此 issue 被直接关闭
 
   - type: input
