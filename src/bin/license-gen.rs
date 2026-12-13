@@ -5,18 +5,20 @@
 //! ```text
 //! cargo run --bin license-gen -- --licensee "某某" --days 90 --note "联调期临时开放"
 //! cargo run --bin license-gen -- --licensee "某某"          # 不写 --days 就是永久
+//! cargo run --bin license-gen -- --licensee "老师甲" --level L2 --days 30
 //! ```
 //!
 //! 私钥默认读 `keys/license.key`（base64 的 32 字节 Ed25519 种子，已被 .gitignore 排除）。
 //! 生成的授权直接打印到标准输出，可以 `--out license.key` 存成文件。
 
-use simple_login::license::{self, Claims};
+use simple_login::license::{self, Claims, Level};
 
 const KEY_ID_HINT: &str = "keys/license.key";
 
 fn main() {
     let mut licensee: Option<String> = None;
     let mut issuer = "星海".to_string();
+    let mut level = Level::L3Owner;
     let mut note = String::new();
     let mut days: Option<i64> = None;
     let mut key_path = KEY_ID_HINT.to_string();
@@ -33,6 +35,16 @@ fn main() {
         match arg.as_str() {
             "--licensee" | "-l" => licensee = Some(value()),
             "--issuer" | "-i" => issuer = value(),
+            "--level" | "-L" => {
+                let raw = value();
+                match Level::parse(&raw) {
+                    Some(v) => level = v,
+                    None => {
+                        eprintln!("--level 只认 L1 / L2 / L3（也可写 L1-User / L2-Admin / L3-Owner），收到 {raw}");
+                        std::process::exit(2);
+                    }
+                }
+            }
             "--note" | "-n" => note = value(),
             "--days" | "-d" => {
                 let raw = value();
@@ -79,7 +91,7 @@ fn main() {
         }
     };
 
-    let claims = Claims::new(&issuer, &licensee, &note, days);
+    let claims = Claims::new(level, &issuer, &licensee, &note, days);
     let token = match license::sign(&claims, &seed) {
         Ok(t) => t,
         Err(e) => {
@@ -96,6 +108,7 @@ fn main() {
 
     eprintln!("授权人: {}", claims.issuer);
     eprintln!("被授权人: {}", claims.licensee);
+    eprintln!("授权等级: {}（{}）", claims.level_label(), level.description());
     eprintln!(
         "功能: {}（调试模式）",
         claims.feature
@@ -124,7 +137,7 @@ fn main() {
 
 fn print_usage() {
     eprintln!(
-        "用法: license-gen --licensee <名字> [--issuer <授权人>] [--note <说明>] \
+        "用法: license-gen --licensee <名字> [--level L1|L2|L3] [--issuer <授权人>] [--note <说明>] \
 [--days <天数>] [--key <私钥路径>] [--out <输出文件>]"
     );
     eprintln!("不写 --days 即永久授权，私钥默认 {KEY_ID_HINT}");

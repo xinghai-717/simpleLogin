@@ -58,12 +58,14 @@ Windows 上的校园网认证客户端，用来替代浏览器里的锐捷 RG-SM
 
 授权是一行文本（`<base64 载荷>.<base64 签名>`），Ed25519 签名，私钥只在本地
 `keys\license.key`，程序里编的是公钥，所以别人改 exe 也造不出能过验签的授权。
-载荷里带授权人、被授权人、授权信息和到期时间，界面照原样显示；到期后自动回落到发布模式。
+载荷里带授权等级、授权人、被授权人、授权信息和到期时间，界面照原样显示；到期后自动回落到发布模式。
+等级分 `L1-User`（学生）、`L2-Admin`（老师等）、`L3-Owner`（仅维护者），只用来标注这把钥匙交给谁，
+老授权没有等级字段时按 `L3-Owner` 显示。
 
-签发一份授权（不写 `--days` 就是永久）：
+签发一份授权（不写 `--days` 就是永久，不写 `--level` 就是 `L3-Owner`）：
 
 ```
-cargo run --bin license-gen -- --licensee "某某" --days 90 --note "联调期临时开放" --out license.key
+cargo run --bin license-gen -- --licensee "某某" --level L2 --days 90 --note "联调期临时开放" --out license.key
 ```
 
 ## 编译

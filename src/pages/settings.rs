@@ -238,6 +238,14 @@ impl SettingsPage {
                     .num_columns(2)
                     .spacing([12.0, 4.0])
                     .show(ui, |ui| {
+                        ui.label("授权等级:");
+                        ui.label(
+                            egui::RichText::new(claims.level_label())
+                                .strong()
+                                .color(egui::Color32::from_rgb(52, 152, 219)),
+                        );
+                        ui.end_row();
+
                         ui.label("授权人:");
                         ui.label(claims.issuer.as_str());
                         ui.end_row();
@@ -404,14 +412,19 @@ impl SettingsPage {
                 self.import_error = None;
                 mode::set_licensed(true);
                 tracing::info!(
-                    "导入调试授权成功：授权人 {}，被授权人 {}，到期 {}",
+                    "导入调试授权成功：等级 {}，授权人 {}，被授权人 {}，到期 {}",
+                    claims.level_label(),
                     claims.issuer,
                     claims.licensee,
                     claims.exp.map(license::format_time).unwrap_or_else(|| "永久".to_string())
                 );
                 toast_manager.push(
                     ToastLevel::Success,
-                    format!("授权导入成功，授权人: {}", claims.issuer),
+                    format!(
+                        "授权导入成功，等级 {}，授权人: {}",
+                        claims.level_label(),
+                        claims.issuer
+                    ),
                 );
 
                 // 之前选了调试模式的话，授权到位后直接生效

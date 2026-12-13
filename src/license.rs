@@ -25,6 +25,49 @@ pub const FEATURE_DEBUG: &str = "debug";
 /// 允许的时钟误差（秒）：系统时间比「见过的最晚时间」倒退超过这个值就认定被改了
 const CLOCK_TOLERANCE: i64 = 600;
 
+/// 授权等级，等级本身不改行为，只用来在界面上标明这把钥匙交给谁
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    /// 学生
+    L1User,
+    /// 老师或其他高级人员
+    L2Admin,
+    /// 仅维护者本人
+    L3Owner,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::L1User, Level::L2Admin, Level::L3Owner];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Level::L1User => "L1-User",
+            Level::L2Admin => "L2-Admin",
+            Level::L3Owner => "L3-Owner",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Level::L1User => "学生",
+            Level::L2Admin => "老师或其他高级人员",
+            Level::L3Owner => "仅维护者",
+        }
+    }
+
+    /// 接受 `L1` / `L1-User` / `l1-user` 这几种写法
+    pub fn parse(text: &str) -> Option<Level> {
+        let key = text.trim().to_ascii_lowercase();
+        let key = key.split(['-', '_', ' ']).next().unwrap_or_default();
+        match key {
+            "l1" | "l1user" | "user" => Some(Level::L1User),
+            "l2" | "l2admin" | "admin" => Some(Level::L2Admin),
+            "l3" | "l3owner" | "owner" => Some(Level::L3Owner),
+            _ => None,
+        }
+    }
+}
+
 /// 授权载荷
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
@@ -38,6 +81,10 @@ pub struct Claims {
     pub issuer: String,
     /// 被授权人
     pub licensee: String,
+    /// 授权等级，`L1-User` / `L2-Admin` / `L3-Owner`。
+    /// 老授权没有这个字段，按 `L3-Owner` 处理
+    #[serde(default = "default_level")]
+    pub level: String,
     /// 授权信息（自由文本）
     #[serde(default)]
     pub note: String,
@@ -48,8 +95,18 @@ pub struct Claims {
     pub exp: Option<i64>,
 }
 
+fn default_level() -> String {
+    Level::L3Owner.code().to_string()
+}
+
 impl Claims {
-    pub fn new(issuer: &str, licensee: &str, note: &str, days: Option<i64>) -> Self {
+    pub fn new(
+        level: Level,
+        issuer: &str,
+        licensee: &str,
+        note: &str,
+        days: Option<i64>,
+    ) -> Self {
         let now = now_unix();
         Self {
             v: 1,
@@ -57,9 +114,23 @@ impl Claims {
             feature: FEATURE_DEBUG.to_string(),
             issuer: issuer.to_string(),
             licensee: licensee.to_string(),
+            level: level.code().to_string(),
             note: note.to_string(),
             iat: now,
             exp: days.map(|d| now + d.max(1) * 86_400),
+        }
+    }
+
+    /// 解析后的授权等级，认不出来的一律按最高等级处理（老授权就是这个待遇）
+    pub fn level(&self) -> Level {
+        Level::parse(&self.level).unwrap_or(Level::L3Owner)
+    }
+
+    /// 界面直接显示的等级文本
+    pub fn level_label(&self) -> String {
+        match Level::parse(&self.level) {
+            Some(level) => level.code().to_string(),
+            None => format!("{}（未识别的等级）", self.level),
         }
     }
 
