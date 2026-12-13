@@ -1,7 +1,7 @@
 name: 功能建议
 description: 想加点什么、改点什么，用这个模板
 title: "[请修改此处为issue标题，否则你的issue将可能被自动关闭]"
-labels: ["enhancement"]
+labels: ["增强"]
 body:
   - type: checkboxes
     id: checks

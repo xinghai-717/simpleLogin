@@ -1,0 +1,144 @@
+name: Issue Auto Close
+
+# 按标签自动收尾 issue：
+# - 不修复 / 重复：立即关闭
+# - 信息补充 / 无法复现：标记后 3 天内没有新动静就关闭；期间有修改则把标签摘掉
+# - 不规范：同上，窗口缩到 1 天
+# 「有新动静」= 打标签之后 issue 又被编辑或评论过（用打标签的时间点 + 60 秒宽限判断）。
+
+on:
+  schedule:
+    # 每天 UTC 00:00 = 北京时间 08:00
+    - cron: "0 0 * * *"
+  issues:
+    types: [labeled, edited]
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  scan:
+    name: 扫描并处理
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const DAY = 24 * 60 * 60 * 1000;
+            const GRACE = 60 * 1000;
+
+            const CLOSE_NOW = ['不修复', '重复'];
+            const THREE_DAYS = ['信息补充', '无法复现'];
+            const ONE_DAY = ['不规范'];
+
+            const COMMENT = {
+              不修复: '这个 issue 已标记为「不修复」，按仓库约定自动关闭。如果对结论有异议，请新开一条并说明理由。',
+              重复: '这个 issue 与已有 issue 重复，按仓库约定自动关闭。请到原 issue 继续讨论，避免信息分散。',
+              信息补充: '这个 issue 需要补充信息，标记后 3 天内没有新的进展，按仓库约定自动关闭。补齐信息后随时可以按模板重新提交。',
+              无法复现: '这个 issue 标记为「无法复现」，3 天内没有提供更多线索，按仓库约定自动关闭。如果后来能稳定复现，请附上日志重新提交。',
+              不规范: '这个 issue 内容不完整，标记「不规范」后 1 天内没有修改，按仓库约定自动关闭。请按模板重新填写后再提交。',
+            };
+
+            /** 取某个标签最近一次被贴上的时间戳（毫秒） */
+            async function labeledAt(number, label) {
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                ...context.repo,
+                issue_number: number,
+                per_page: 100,
+              });
+              const hits = events.filter(
+                (e) => e.event === 'labeled' && e.label && e.label.name === label && e.created_at
+              );
+              if (hits.length === 0) return null;
+              return Date.parse(hits[hits.length - 1].created_at);
+            }
+
+            async function closeIssue(issue, label) {
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: issue.number,
+                body: COMMENT[label] || `按仓库约定自动关闭（标签：${label}）。`,
+              });
+              await github.rest.issues.update({
+                ...context.repo,
+                issue_number: issue.number,
+                state: 'closed',
+                state_reason: 'not_planned',
+              });
+              core.info(`#${issue.number} 已关闭（${label}）`);
+            }
+
+            async function dropLabel(issue, label) {
+              try {
+                await github.rest.issues.removeLabel({
+                  ...context.repo,
+                  issue_number: issue.number,
+                  name: label,
+                });
+                core.info(`#${issue.number} 有新进展，摘掉标签「${label}」`);
+              } catch (err) {
+                core.warning(`#${issue.number} 摘标签 ${label} 失败：${err.message}`);
+              }
+            }
+
+            async function handle(issue) {
+              if (issue.state !== 'open' || issue.pull_request) return;
+
+              const names = issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+
+              for (const label of CLOSE_NOW) {
+                if (names.includes(label)) {
+                  await closeIssue(issue, label);
+                  return;
+                }
+              }
+
+              const windows = [
+                ...THREE_DAYS.map((label) => ({ label, days: 3 })),
+                ...ONE_DAY.map((label) => ({ label, days: 1 })),
+              ];
+
+              for (const { label, days } of windows) {
+                if (!names.includes(label)) continue;
+
+                // 时间线里没有打标签记录时，退回用 issue 的最后更新时间当起点
+                const at = (await labeledAt(issue.number, label)) ?? Date.parse(issue.updated_at);
+
+                const age = Date.now() - at;
+                if (age > days * DAY) {
+                  await closeIssue(issue, label);
+                  return;
+                }
+
+                // 标签贴上之后又被编辑或评论过，说明提交者在响应，标签不该继续挂着
+                const updated = Date.parse(issue.updated_at);
+                if (updated - at > GRACE) {
+                  await dropLabel(issue, label);
+                } else {
+                  core.info(`#${issue.number}「${label}」还剩 ${Math.ceil((days * DAY - age) / DAY)} 天`);
+                }
+              }
+            }
+
+            const payloadIssue = context.payload.issue;
+            if (payloadIssue) {
+              // labeled / edited 事件：只处理这一条
+              const fresh = await github.rest.issues.get({
+                ...context.repo,
+                issue_number: payloadIssue.number,
+              });
+              await handle(fresh.data);
+              return;
+            }
+
+            // 定时任务：扫全部打开的 issue
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo,
+              state: 'open',
+              per_page: 100,
+            });
+            for (const issue of open) {
+              await handle(issue);
+            }
+            core.info(`扫描完成，共 ${open.length} 条打开的 issue`);
