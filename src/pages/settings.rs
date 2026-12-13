@@ -251,9 +251,13 @@ impl SettingsPage {
         });
 
         if admin.has_accounts() {
-            let status = match &admin.active_user {
-                Some(user) => format!("当前管理员:{user}"),
-                None => "当前未登录管理员账户".to_string(),
+            let status = if admin.license_session() {
+                "当前管理员:授权登录（仅本次会话有效）".to_string()
+            } else {
+                match &admin.active_user {
+                    Some(user) => format!("当前管理员:{user}"),
+                    None => "当前未登录管理员账户".to_string(),
+                }
             };
             ui.label(egui::RichText::new(status).small().weak());
             if let Some(note) = &admin.license_login_note {

@@ -220,6 +220,8 @@ pub struct AdminState {
     unlocked_until: Option<Instant>,
     /// L3 授权登录：这次会话永不过期
     permanent: bool,
+    /// 本次登录是不是用授权文件进来的（只影响本次会话，退出即失效）
+    session_from_license: bool,
     /// 解锁后最近一次操作时间
     last_activity: Instant,
     /// 登录页点标题的次数
@@ -249,6 +251,7 @@ impl AdminState {
             manage_password: None,
             unlocked_until: None,
             permanent: false,
+            session_from_license: false,
             last_activity: Instant::now(),
             title_clicks: 0,
             title_click_at: None,
@@ -299,6 +302,11 @@ impl AdminState {
         self.permanent = false;
         self.active_user = None;
         self.login.clear();
+        // 锁回去之后，授权登录的后门按钮也不该继续摆着
+        self.session_from_license = false;
+        self.license_login_visible = false;
+        self.title_clicks = 0;
+        self.title_click_at = None;
         self.overlay = Some(Overlay::Login);
     }
 
@@ -306,6 +314,7 @@ impl AdminState {
         self.unlocked_until =
             Some(Instant::now() + Duration::from_secs(self.timeout_secs.clamp(MIN_TIMEOUT, MAX_TIMEOUT)));
         self.permanent = false;
+        self.session_from_license = false;
         self.last_activity = Instant::now();
         self.active_user = Some(username.to_string());
     }
@@ -343,6 +352,9 @@ impl AdminState {
 
     /// 退出登录：账号还在，所以直接锁回登录界面
     pub fn logout(&mut self) {
+        if self.session_from_license {
+            tracing::info!("授权登录的会话已结束：退出后需重新选择授权文件");
+        }
         tracing::info!("管理员退出登录");
         self.permanent = false;
         self.unlocked_until = None;
@@ -350,10 +362,20 @@ impl AdminState {
         self.active_user = None;
         self.license_login_note = None;
         self.manage_password = None;
+        self.session_from_license = false;
+        // 后门入口一并收起来：想再用授权登录，得重新点标题 10 次
+        self.license_login_visible = false;
+        self.title_clicks = 0;
+        self.title_click_at = None;
         self.login.clear();
         if self.has_accounts() {
             self.overlay = Some(Overlay::Login);
         }
+    }
+
+    /// 本次登录是不是靠授权文件进来的（只对本次会话有效，不落盘）
+    pub fn license_session(&self) -> bool {
+        self.session_from_license
     }
 
     pub fn open_change(&mut self, username: Option<&str>) {
@@ -531,8 +553,17 @@ impl AdminState {
         }
     }
 
-    /// 隐藏的授权文件登录：L3 直接进且不过期，L2 进但照常超时，L1 不给进
+    /// 隐藏的授权文件登录：L3 直接进且不过期，L2 进但照常超时，L1 不给进。
+    /// 这条通道只对「本次会话」有效：不写盘，退出登录或关掉软件后得重新选文件。
     pub fn license_login(&mut self, toast: &mut crate::widgets::ToastManager) {
+        // 已经用密码登录过了，没必要再走一次授权登录，也别覆盖当前身份
+        if self.authenticated() {
+            toast.push(
+                crate::widgets::ToastLevel::Info,
+                "当前已是管理员会话，无需再用授权文件登录",
+            );
+            return;
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter("授权文件", &["key", "lic", "txt"])
             .pick_file()
@@ -555,13 +586,17 @@ impl AdminState {
                 Level::L3Owner => {
                     self.permanent = true;
                     self.unlocked_until = None;
+                    self.session_from_license = true;
                     self.last_activity = Instant::now();
                     self.active_user = Some(format!("授权:{}", claims.licensee));
                     self.license_login_note =
                         Some(format!("本次登录由 L3-Owner 授权（{}）解锁，不会超时", claims.licensee));
                     self.login.clear();
                     self.overlay = None;
-                    tracing::info!("使用 L3-Owner 授权登录管理员，被授权人 {}", claims.licensee);
+                    tracing::info!(
+                        "使用 L3-Owner 授权登录管理员（仅本次会话有效），被授权人 {}",
+                        claims.licensee
+                    );
                     toast.push(
                         crate::widgets::ToastLevel::Success,
                         format!("已用 L3-Owner 授权登录（{}）", claims.licensee),
@@ -570,13 +605,17 @@ impl AdminState {
                 Level::L2Admin => {
                     let user = format!("授权:{}", claims.licensee);
                     self.unlock_for_timeout(&user);
+                    self.session_from_license = true;
                     self.license_login_note = Some(format!(
                         "本次登录由 L2-Admin 授权（{}）解锁，闲置 {} 秒后会重新锁定",
                         claims.licensee, self.timeout_secs
                     ));
                     self.login.clear();
                     self.overlay = None;
-                    tracing::info!("使用 L2-Admin 授权登录管理员，被授权人 {}", claims.licensee);
+                    tracing::info!(
+                        "使用 L2-Admin 授权登录管理员（仅本次会话有效），被授权人 {}",
+                        claims.licensee
+                    );
                     toast.push(
                         crate::widgets::ToastLevel::Success,
                         format!("已用 L2-Admin 授权登录（{}）", claims.licensee),
