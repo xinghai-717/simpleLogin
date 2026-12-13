@@ -244,15 +244,25 @@ impl SettingsPage {
                 } else if ui.button("登录管理员账户").clicked() {
                     admin.open_login();
                 }
-                if is_l3 && admin.authenticated() && ui.button("更改管理员账户").clicked() {
+                // 改自己密码不该要 L3：只要是登录状态就允许
+                if admin.authenticated() && ui.button("更改管理员账户").clicked() {
                     admin.open_change(None);
                 }
             }
         });
 
-        if admin.has_accounts() {
+        if admin.has_accounts() || admin.authenticated() {
             let status = if admin.license_session() {
-                "当前管理员:授权登录（仅本次会话有效）".to_string()
+                match admin.license_session_level() {
+                    Some(Level::L3Owner) => {
+                        "当前管理员:授权登录（L3-Owner，本次会话有效，退出或关闭后失效）".to_string()
+                    }
+                    Some(Level::L2Admin) => format!(
+                        "当前管理员:授权登录（L2-Admin，闲置 {} 秒后重新锁定）",
+                        admin.timeout_secs
+                    ),
+                    _ => "当前管理员:授权登录（仅本次会话有效）".to_string(),
+                }
             } else {
                 match &admin.active_user {
                     Some(user) => format!("当前管理员:{user}"),
@@ -462,6 +472,11 @@ impl SettingsPage {
         match &self.license {
             LicenseState::Missing => {
                 ui.label(egui::RichText::new("尚未导入调试授权").weak());
+                ui.label(
+                    egui::RichText::new("登录页选过的授权文件不会被导入，这里只显示主动导入的那一份")
+                        .small()
+                        .weak(),
+                );
             }
             LicenseState::Valid(claims) => {
                 egui::Grid::new("license_info_grid")
@@ -521,6 +536,15 @@ impl SettingsPage {
 
         if let Some(err) = &self.import_error {
             ui.colored_label(egui::Color32::from_rgb(231, 76, 60), err);
+        }
+
+        // 说清楚这份授权是哪来的，免得和登录页选授权文件混为一谈
+        if self.license.is_licensed() {
+            ui.label(
+                egui::RichText::new("这份授权由「导入授权文件」写入，重启后仍在；登录页使用的授权文件不落盘")
+                    .small()
+                    .weak(),
+            );
         }
 
         // --- 导入 / 移除 ---

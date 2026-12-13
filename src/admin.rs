@@ -243,6 +243,8 @@ pub struct AdminState {
     permanent: bool,
     /// 本次登录是不是用授权文件进来的（只影响本次会话，退出即失效）
     session_from_license: bool,
+    /// 授权登录用的等级，只用来在界面上说明这次会话的性质
+    license_session_level: Option<Level>,
     /// 解锁后最近一次操作时间
     last_activity: Instant,
     /// 登录页点标题的次数
@@ -274,6 +276,7 @@ impl AdminState {
             unlocked_until: None,
             permanent: false,
             session_from_license: false,
+            license_session_level: None,
             last_activity: Instant::now(),
             title_clicks: 0,
             title_click_at: None,
@@ -326,6 +329,7 @@ impl AdminState {
         self.login.clear();
         // 锁回去之后，授权登录的后门按钮也不该继续摆着
         self.session_from_license = false;
+        self.license_session_level = None;
         self.license_login_visible = false;
         self.title_clicks = 0;
         self.title_click_at = None;
@@ -339,6 +343,7 @@ impl AdminState {
             Some(Instant::now() + Duration::from_secs(self.timeout_secs.clamp(MIN_TIMEOUT, MAX_TIMEOUT)));
         self.permanent = false;
         self.session_from_license = false;
+        self.license_session_level = None;
         self.last_activity = Instant::now();
         self.active_user = Some(username.to_string());
     }
@@ -349,10 +354,16 @@ impl AdminState {
         file.timeout_secs = secs;
         save_file(&file)?;
         self.timeout_secs = secs;
-        // 已经登录的话按新时长续上
+        // 已经登录的话按新时长续上；授权会话要原样保留身份，别被当成密码登录
         if let Some(user) = self.active_user.clone() {
             if !self.permanent && self.authenticated() {
+                let from_license = self.session_from_license;
+                let level = self.license_session_level;
                 self.unlock_for_timeout(&user);
+                if from_license {
+                    self.session_from_license = true;
+                    self.license_session_level = level;
+                }
             }
         }
         Ok(())
@@ -400,6 +411,11 @@ impl AdminState {
     /// 本次登录是不是靠授权文件进来的（只对本次会话有效，不落盘）
     pub fn license_session(&self) -> bool {
         self.session_from_license
+    }
+
+    /// 授权登录用的等级（L3 永不过期、L2 照常超时），密码登录时为 None
+    pub fn license_session_level(&self) -> Option<Level> {
+        self.license_session_level
     }
 
     pub fn open_change(&mut self, username: Option<&str>) {
@@ -725,6 +741,7 @@ impl AdminState {
                     self.permanent = true;
                     self.unlocked_until = None;
                     self.session_from_license = true;
+                    self.license_session_level = Some(Level::L3Owner);
                     self.last_activity = Instant::now();
                     self.active_user = Some(format!("授权:{}", claims.licensee));
                     self.license_login_note =
@@ -744,6 +761,7 @@ impl AdminState {
                     let user = format!("授权:{}", claims.licensee);
                     self.unlock_for_timeout(&user);
                     self.session_from_license = true;
+                    self.license_session_level = Some(Level::L2Admin);
                     self.license_login_note = Some(format!(
                         "本次登录由 L2-Admin 授权（{}）解锁，闲置 {} 秒后会重新锁定",
                         claims.licensee, self.timeout_secs
