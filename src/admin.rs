@@ -185,6 +185,25 @@ impl FormState {
     }
 }
 
+/// 「管理管理员账户」里点「更改」后的编辑态：
+/// 用户名直接改，密码框预填当前密码，保存即覆盖
+#[derive(Debug, Default)]
+pub struct ManageEdit {
+    pub editing: bool,
+    /// 改之前那个用户名，用来判断是改名还是只改密码
+    pub source: Option<String>,
+    pub username: String,
+    pub password: String,
+    pub show_password: bool,
+    pub error: Option<String>,
+}
+
+impl ManageEdit {
+    pub fn clear(&mut self) {
+        *self = ManageEdit::default();
+    }
+}
+
 /// 当前盖在最上层的界面
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overlay {
@@ -216,6 +235,8 @@ pub struct AdminState {
     pub manage_reveal: bool,
     /// 管理界面里「显示」时缓存的明文密码，避免每帧都去读凭据管理器
     pub manage_password: Option<String>,
+    /// 管理界面里的编辑态（点「更改」之后）
+    pub manage_edit: ManageEdit,
     /// 已解锁的截止时间；None 表示没解锁
     unlocked_until: Option<Instant>,
     /// L3 授权登录：这次会话永不过期
@@ -249,6 +270,7 @@ impl AdminState {
             manage_selected: 0,
             manage_reveal: false,
             manage_password: None,
+            manage_edit: ManageEdit::default(),
             unlocked_until: None,
             permanent: false,
             session_from_license: false,
@@ -307,6 +329,8 @@ impl AdminState {
         self.license_login_visible = false;
         self.title_clicks = 0;
         self.title_click_at = None;
+        self.manage_edit.clear();
+        self.manage_password = None;
         self.overlay = Some(Overlay::Login);
     }
 
@@ -404,12 +428,126 @@ impl AdminState {
         self.manage_selected = 0;
         self.manage_reveal = false;
         self.manage_password = None;
+        self.manage_edit.clear();
         self.overlay = Some(Overlay::Manage);
+    }
+
+    /// 管理界面点「更改」：把当前账户的用户名和密码填进编辑框（密码直接预填）
+    pub fn open_manage_edit(&mut self, toast: &mut crate::widgets::ToastManager) {
+        let idx = self
+            .manage_selected
+            .min(self.accounts.len().saturating_sub(1));
+        let Some(account) = self.accounts.get(idx).cloned() else {
+            toast.push(crate::widgets::ToastLevel::Warning, "还没有管理员账户");
+            return;
+        };
+        let password = match load_password(&account.username) {
+            Ok(Some(pwd)) => pwd,
+            Ok(None) => {
+                toast.push(
+                    crate::widgets::ToastLevel::Error,
+                    "这个账户的密码丢了，请重新注册",
+                );
+                return;
+            }
+            Err(e) => {
+                toast.push(crate::widgets::ToastLevel::Error, e);
+                return;
+            }
+        };
+        self.manage_edit = ManageEdit {
+            editing: true,
+            source: Some(account.username.clone()),
+            username: account.username,
+            password,
+            show_password: false,
+            error: None,
+        };
+        self.manage_reveal = false;
+        self.manage_password = None;
+    }
+
+    /// 「取消更改」：退回点「更改」之前的账号信息界面
+    pub fn manage_edit_cancel(&mut self) {
+        self.manage_edit.clear();
+        self.manage_password = None;
+        self.manage_reveal = false;
+    }
+
+    /// 「保存更改」：用户名可以一起改，密码按输入框里的覆盖
+    pub fn manage_edit_submit(&mut self, toast: &mut crate::widgets::ToastManager) {
+        if !self.manage_edit.editing {
+            return;
+        }
+        let Some(source) = self.manage_edit.source.clone() else {
+            self.manage_edit.clear();
+            return;
+        };
+        let new_name = self.manage_edit.username.trim().to_string();
+        let new_pw = self.manage_edit.password.clone();
+
+        if !valid_username(&new_name) {
+            self.manage_edit.error = Some("用户名只能包含英文大小写、数字和下划线".into());
+            return;
+        }
+        if new_name != source && self.accounts.iter().any(|a| a.username == new_name) {
+            self.manage_edit.error = Some("这个用户名已经注册过了".into());
+            return;
+        }
+        if new_pw.chars().count() < 6 {
+            self.manage_edit.error = Some("密码至少 6 位".into());
+            return;
+        }
+
+        // 新名字先写进凭据管理器；改名成功后再动配置文件，失败能回滚
+        if let Err(e) = save_password(&new_name, &new_pw) {
+            self.manage_edit.error = Some(e);
+            return;
+        }
+        if new_name != source {
+            let mut file = load_file();
+            let mut hit = false;
+            for acc in file.accounts.iter_mut() {
+                if acc.username == source {
+                    acc.username = new_name.clone();
+                    hit = true;
+                }
+            }
+            if !hit || save_file(&file).is_err() {
+                // 回滚：把旧账户的密码写回去，去掉新建的那个
+                if let Err(e) = save_password(&source, &new_pw) {
+                    tracing::error!("回滚管理员密码失败: {}", e);
+                }
+                delete_password(&new_name);
+                self.manage_edit.error = Some("保存管理员账户失败".into());
+                return;
+            }
+            delete_password(&source);
+            self.accounts = file.accounts;
+            if self.active_user.as_deref() == Some(source.as_str()) {
+                self.active_user = Some(new_name.clone());
+            }
+            tracing::info!("管理员账户改名: {} -> {}", source, new_name);
+            toast.push(
+                crate::widgets::ToastLevel::Success,
+                format!("已把 {source} 改名为 {new_name}"),
+            );
+        } else {
+            tracing::info!("重置管理员账户密码: {}", new_name);
+            toast.push(
+                crate::widgets::ToastLevel::Success,
+                format!("{new_name} 的密码已更新"),
+            );
+        }
+        self.manage_edit.clear();
+        self.manage_reveal = false;
+        self.manage_password = None;
     }
 
     pub fn close_overlay(&mut self) {
         self.overlay = None;
         self.manage_password = None;
+        self.manage_edit.clear();
         self.register.clear();
         self.change.clear();
         self.login.clear();

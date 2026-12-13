@@ -302,10 +302,68 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
         admin.manage_selected = selected;
         admin.manage_reveal = false;
         admin.manage_password = None;
+        // 换了个账户就别把上一个账户的编辑内容留着
+        admin.manage_edit.clear();
     }
 
     let account = admin.accounts[selected].clone();
     ui.add_space(8.0);
+
+    // 点过「更改」之后：用户名、密码都变成可改的输入框，密码预填当前密码
+    if admin.manage_edit.editing {
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("用户名:").selectable(false));
+            ui.add_sized(
+                [FORM_W * 0.62, ROW_H],
+                egui::TextEdit::singleline(&mut admin.manage_edit.username)
+                    .id_salt("admin_manage_name")
+                    .hint_text("英文大小写/数字/下划线"),
+            );
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("密码:").selectable(false));
+            ui.add_sized(
+                [FORM_W * 0.62, ROW_H],
+                egui::TextEdit::singleline(&mut admin.manage_edit.password)
+                    .id_salt("admin_manage_pwd")
+                    .password(!admin.manage_edit.show_password),
+            );
+            if eye_button(ui, admin.manage_edit.show_password).clicked() {
+                admin.manage_edit.show_password = !admin.manage_edit.show_password;
+            }
+        });
+
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("注册时间:").selectable(false));
+            ui.label(AdminState::format_created(account.created_at));
+        });
+
+        if let Some(err) = &admin.manage_edit.error {
+            ui.add_space(6.0);
+            ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_sized([90.0, 28.0], egui::Button::new("保存更改"))
+                .clicked()
+            {
+                admin.manage_edit_submit(toast);
+            }
+            if ui
+                .add_sized([90.0, 28.0], egui::Button::new("取消更改"))
+                .clicked()
+            {
+                admin.manage_edit_cancel();
+            }
+        });
+        return;
+    }
+
     egui::Grid::new("admin_manage_grid")
         .num_columns(2)
         .spacing([12.0, 6.0])
@@ -355,7 +413,7 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         if ui.add_sized([90.0, 28.0], egui::Button::new("更改")).clicked() {
-            admin.open_change(Some(&account.username));
+            admin.open_manage_edit(toast);
         }
         if ui.add_sized([90.0, 28.0], egui::Button::new("取消")).clicked() {
             admin.close_overlay();
