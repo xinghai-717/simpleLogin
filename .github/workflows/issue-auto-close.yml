@@ -1,9 +1,10 @@
 name: Issue Auto Close
 
 # 按标签自动收尾 issue：
-# - 不修复 / 重复：立即关闭
+# - 不修复 / 重复 / 已实现：立即关闭
 # - 信息补充 / 无法复现：标记后 3 天内没有新动静就关闭；期间有修改则把标签摘掉
 # - 不规范：同上，窗口缩到 1 天
+# - 标题还是模板占位语、或勾了「没认真填写」，自动打上「不规范」并说明原因
 # 「有新动静」= 打标签之后 issue 又被编辑或评论过（用打标签的时间点 + 60 秒宽限判断）。
 
 on:
@@ -11,7 +12,7 @@ on:
     # 每天 UTC 00:00 = 北京时间 08:00
     - cron: "0 0 * * *"
   issues:
-    types: [labeled, edited]
+    types: [opened, labeled, edited]
   workflow_dispatch:
 
 permissions:
@@ -83,10 +84,53 @@ jobs:
               }
             }
 
+            const PLACEHOLDER_TITLE = '请修改此处为issue标题';
+            const ADMIT_PHRASE = '我没认真填写就提交了 issue，同意此 issue 被直接关闭';
+
+            /**
+             * 标题还是模板占位语、或勾了「没认真填写」的，自动打上「不规范」并说明原因。
+             * 返回 true 表示这一轮刚打过标签，交给后续事件去处理计时。
+             */
+            async function ensureNonCompliant(issue, names) {
+              if (names.includes('不规范')) return false;
+
+              const reasons = [];
+              if ((issue.title || '').includes(PLACEHOLDER_TITLE)) {
+                reasons.push('标题还是模板里的占位语，没有改成具体的问题描述');
+              }
+
+              const body = issue.body || '';
+              if (body.includes(`[x] ${ADMIT_PHRASE}`) || body.includes(`[X] ${ADMIT_PHRASE}`)) {
+                reasons.push(`勾选了「${ADMIT_PHRASE}」`);
+              }
+
+              if (reasons.length === 0) return false;
+
+              await github.rest.issues.addLabels({
+                ...context.repo,
+                issue_number: issue.number,
+                labels: ['不规范'],
+              });
+              await github.rest.issues.createComment({
+                ...context.repo,
+                issue_number: issue.number,
+                body: [
+                  '已自动标记为「不规范」，原因：',
+                  ...reasons.map((r) => `- ${r}`),
+                  '',
+                  '请在 1 天内按模板改好（改标题、把内容补全），否则会自动关闭。',
+                ].join('\n'),
+              });
+              core.info(`#${issue.number} 自动标记不规范：${reasons.join('；')}`);
+              return true;
+            }
+
             async function handle(issue) {
               if (issue.state !== 'open' || issue.pull_request) return;
 
               const names = issue.labels.map((l) => (typeof l === 'string' ? l : l.name));
+
+              if (await ensureNonCompliant(issue, names)) return;
 
               for (const label of CLOSE_NOW) {
                 if (names.includes(label)) {
