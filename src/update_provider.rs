@@ -199,7 +199,7 @@ fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
     // 不管服务端声明什么平台，都按当前这台机器的 target 落一条记录
     let mut packages = serde_json::Map::new();
     packages.insert(
-        target,
+        target.to_string(),
         serde_json::json!({
             "url": url,
             "checksum": format!("sha256:{sha256}"),
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(manifest.notes.as_deref(), Some("更新\n正文"));
         let pkg = manifest
             .packages
-            .get(shipup::current_target_triple().as_str())
+            .get(shipup::current_target_triple())
             .expect("应该有当前平台的包");
         assert_eq!(pkg.checksum.as_deref(), Some("sha256:abc123"));
     }
