@@ -73,6 +73,43 @@ impl ReleaseProvider for PclProvider {
 
         manifest_from_json(&body)
     }
+
+    /// shipup 默认同时启用了 async 特性，trait 要求两套都实现。
+    /// 我们自己是同步流程，这里给一份等价的异步实现就行。
+    fn fetch_manifest_async<'a>(
+        &'a self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = shipup::Result<Manifest>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let client = reqwest::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| shipup::UpdateError::Network(format!("创建 HTTP 客户端失败: {e}")))?;
+
+            let resp = client
+                .get(&self.url)
+                .send()
+                .await
+                .map_err(|e| shipup::UpdateError::Network(format!("请求 {} 失败: {e}", self.url)))?;
+
+            let status = resp.status();
+            if !status.is_success() {
+                return Err(shipup::UpdateError::HttpStatus {
+                    status_code: status.as_u16(),
+                    message: format!("更新清单接口返回 {status}"),
+                });
+            }
+
+            let body = resp
+                .text()
+                .await
+                .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
+
+            manifest_from_json(&body)
+        })
+    }
 }
 
 /// 把 PCL 风格 JSON 翻译成 shipup 的 Manifest
@@ -159,18 +196,22 @@ fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
         .unwrap_or(false);
 
     let target = shipup::current_target_triple();
+    // 不管服务端声明什么平台，都按当前这台机器的 target 落一条记录
+    let mut packages = serde_json::Map::new();
+    packages.insert(
+        target,
+        serde_json::json!({
+            "url": url,
+            "checksum": format!("sha256:{sha256}"),
+            "package_type": "binary",
+        }),
+    );
+
     let manifest = serde_json::json!({
         "version": version,
         "force_update": force_update,
         "notes": note,
-        "packages": {
-            // 不管服务端声明什么，都按当前这台机器的 target 落一条记录
-            target: {
-                "url": url,
-                "checksum": format!("sha256:{sha256}"),
-                "package_type": "binary",
-            }
-        }
+        "packages": packages,
     });
 
     Manifest::from_json_str(&manifest.to_string())
