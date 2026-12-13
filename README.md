@@ -88,6 +88,15 @@ SHA-256 再替换、重启。
 cargo run --bin license-gen -- --licensee "某某" --level L2 --days 90 --note "联调期临时开放" --out license.key
 ```
 
+手头没装 Rust 也可以用 Python 版，纯标准库、不装任何依赖，产出格式一样：
+
+```
+python tools\license_gen.py --licensee "某某" --level L2 --days 90 --note "联调期临时开放" --out license.key
+
+python tools\license_gen.py --verify license.key   # 校验一份授权
+python tools\license_gen.py --selftest             # 跑 Ed25519 官方测试向量
+```
+
 ## 编译
 
 需要 Rust 1.98 以上和 MSVC 工具链。
