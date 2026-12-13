@@ -374,7 +374,7 @@ fn password_field(
 ) {
     ui.horizontal(|ui| {
         ui.add_sized(
-            [FORM_W - EYE_W - 12.0, ROW_H],
+            [FORM_W - EYE_W - 8.0, ROW_H],
             egui::TextEdit::singleline(value)
                 .id_salt(id)
                 .password(!*show)
