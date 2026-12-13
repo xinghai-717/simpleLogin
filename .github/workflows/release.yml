@@ -1,20 +1,22 @@
 name: Release
 
+# 发版一律从 master 触发。
+# 不在 tag 上跑：GitHub 的缓存按 ref 隔离，tag 上产生的缓存只有同一个 tag 能读，
+# 于是每次发版都是冷启动。跑在 master 上，缓存才能在多次发版之间复用。
+# tag 由 action-gh-release 按 target_commitish 自动创建。
+
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
     inputs:
-      tag:
-        description: "重新发布的 tag（如 v2.2.1）"
+      version:
+        description: "要发布的版本号，需与 Cargo.toml 一致（如 2.2.3）"
         required: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 env:
@@ -29,7 +31,6 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 0
 
       - name: 安装 Rust
@@ -44,9 +45,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          # rust-cache 的 key 里带了 Cargo.lock 哈希，而每次发版都会改 lock 里的版本号，
-          # 导致每次发布都是全新缓存、全量编译。这里用 run_id 生成新 key，
-          # 靠 restore-keys 接上一份，才能真正常温复用。
+          # key 里带 run_id 是为了每次都存一份新缓存，restore-keys 负责接上上一份。
+          # 这些缓存都落在 master 作用域，后续发版才能复用。
           key: release-cargo-${{ github.run_id }}
           restore-keys: |
             release-cargo-
@@ -58,6 +58,20 @@ jobs:
           key: release-target-${{ github.run_id }}
           restore-keys: |
             release-target-
+
+      - name: 校验版本号
+        shell: pwsh
+        run: |
+          $ver = ((Select-String -Path "Cargo.toml" -Pattern '^version = ').Line -split '"')[1]
+          $want = "${{ inputs.version }}".Trim().TrimStart('v')
+          if ($ver -ne $want) {
+            throw "Cargo.toml 里是 $ver，但这次要发 $want。请先把版本号改好再触发。"
+          }
+          if (-not (Test-Path -LiteralPath "tools\release-notes\$ver.md")) {
+            throw "缺少发布说明 tools\release-notes\$ver.md"
+          }
+          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "版本号校验通过: $ver"
 
       - name: 编译 release
         env:
@@ -71,12 +85,10 @@ jobs:
           Copy-Item -LiteralPath "target\release\simple_login.exe" -Destination "dist\simplelogin.exe" -Force
           $hash = (Get-FileHash -LiteralPath "dist\simplelogin.exe" -Algorithm SHA256).Hash.ToLower()
           $size = (Get-Item "dist\simplelogin.exe").Length
-          $ver = ((Select-String -Path "Cargo.toml" -Pattern '^version = ').Line -split '"')[1]
-          "VERSION=$ver" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $lines = @(
             "profile: release"
-            "version: $ver"
-            "tag: ${{ inputs.tag || github.ref_name }}"
+            "version: $env:VERSION"
+            "tag: v$env:VERSION"
             "sha256: $hash  simplelogin.exe  size=$size"
           )
           Set-Content -LiteralPath "dist\SHA256.txt" -Value $lines -Encoding utf8
@@ -85,8 +97,9 @@ jobs:
       - name: 创建 GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ inputs.tag || github.ref_name }}
-          # Release 正文就用这个版本的更新日志，和客户端弹的更新说明同一份
+          # tag 不存在时由这个 action 建在下面的提交上，走 API 创建，不会触发 push: tags
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           body_path: tools/release-notes/${{ env.VERSION }}.md
           files: |
             dist/simplelogin.exe
@@ -134,8 +147,8 @@ jobs:
       - name: 提交更新清单
         shell: pwsh
         run: |
-          # checkout 落在 tag 上（detached HEAD），直接 push 会被 master 拒绝，
-          # 所以先记下清单内容，把工作区挪回 origin/master 再把清单写回去。
+          # 清单先读进内存，等切到最新的 origin/master 再写回去，
+          # 避免构建期间别人推了新提交导致 non-fast-forward。
           $manifest = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'dist\last.json'))
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
