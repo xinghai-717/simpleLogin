@@ -236,8 +236,12 @@ impl SettingsPage {
                     resp.on_hover_text("注册管理员账户需要 L3-Owner 授权");
                 }
             } else {
-                // 已经有账户了：随时能重新登录（多账户时就是切换）
-                if ui.button("登录管理员账户").clicked() {
+                // 已经有账户了：登录了就换成退出，没登录才显示登录
+                if admin.authenticated() {
+                    if ui.button("退出登录").clicked() {
+                        admin.logout();
+                    }
+                } else if ui.button("登录管理员账户").clicked() {
                     admin.open_login();
                 }
                 if is_l3 && admin.authenticated() && ui.button("更改管理员账户").clicked() {

@@ -12,6 +12,8 @@ use crate::widgets::{ToastLevel, ToastManager};
 
 const FORM_W: f32 = 340.0;
 const ROW_H: f32 = 24.0;
+/// 「小眼睛」按钮宽度：只留一个窄条，别把密码框挤短
+const EYE_W: f32 = 26.0;
 
 /// 整窗覆盖的三个界面
 pub fn show_full(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
@@ -20,11 +22,15 @@ pub fn show_full(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastMan
     let top = ((full.height() - 380.0) * 0.5).max(12.0);
     ui.add_space(top);
 
-    ui.vertical_centered(|ui| {
+    // 整块居中，但块内部按左对齐排版：标题、标签、输入框都从同一条竖线起头
+    let content_w = FORM_W + 40.0;
+    ui.horizontal(|ui| {
+        let pad = ((ui.available_width() - content_w) * 0.5).max(0.0);
+        ui.add_space(pad);
         egui::Frame::group(ui.style())
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
-                ui.set_width(FORM_W + 20.0);
+                ui.set_width(FORM_W);
                 match overlay {
                     Some(Overlay::Login) => login(ui, admin, toast),
                     Some(Overlay::Register) => register(ui, admin, toast),
@@ -47,11 +53,15 @@ pub fn show_change(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastM
 // --------------------------------------------------------------------- 登录
 fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     // 标题连点 10 次才露出授权登录，平时看不出这个后门
-    let title = ui.add(
-        egui::Label::new(egui::RichText::new("登录管理员账户").size(20.0).strong())
-            .sense(egui::Sense::click())
-            .selectable(false),
-    );
+    let title = ui
+        .vertical_centered(|ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new("登录管理员账户").size(20.0).strong())
+                    .sense(egui::Sense::click())
+                    .selectable(false),
+            )
+        })
+        .inner;
     if title.clicked() {
         admin.click_title();
     }
@@ -124,9 +134,11 @@ fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
 
 // --------------------------------------------------------------------- 注册
 fn register(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
-    ui.add(egui::Label::new(
-        egui::RichText::new("管理员账户注册").size(20.0).strong(),
-    ));
+    ui.vertical_centered(|ui| {
+        ui.add(egui::Label::new(
+            egui::RichText::new("管理员账户注册").size(20.0).strong(),
+        ));
+    });
     ui.add_space(14.0);
 
     ui.add(egui::Label::new("用户名:").selectable(false));
@@ -254,9 +266,11 @@ fn change_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
 // --------------------------------------------------------------------- 管理
 fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
-    ui.add(egui::Label::new(
-        egui::RichText::new("管理管理员账户").size(20.0).strong(),
-    ));
+    ui.vertical_centered(|ui| {
+        ui.add(egui::Label::new(
+            egui::RichText::new("管理管理员账户").size(20.0).strong(),
+        ));
+    });
     ui.add_space(14.0);
 
     if admin.accounts.is_empty() {
@@ -357,7 +371,7 @@ fn password_field(
 ) {
     ui.horizontal(|ui| {
         ui.add_sized(
-            [FORM_W - 52.0, ROW_H],
+            [FORM_W - EYE_W - 12.0, ROW_H],
             egui::TextEdit::singleline(value)
                 .id_salt(id)
                 .password(!*show)
@@ -371,7 +385,7 @@ fn password_field(
 
 /// 手画的小眼睛按钮：不依赖字体里有没有 emoji，形状始终一致
 fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, ROW_H), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(EYE_W, ROW_H), egui::Sense::click());
     let visuals = ui.style().interact(&resp);
     let painter = ui.painter();
     painter.rect(
@@ -384,9 +398,9 @@ fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
 
     let c = rect.center();
     let color = visuals.fg_stroke.color;
-    let half_w = 9.0;
-    let half_h = 4.6;
-    let stroke = egui::Stroke::new(1.4, color);
+    let half_w = 6.5;
+    let half_h = 3.6;
+    let stroke = egui::Stroke::new(1.2, color);
 
     let arc = |sign: f32| -> Vec<egui::Pos2> {
         (0..=16)
@@ -399,11 +413,14 @@ fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
     };
     painter.add(egui::Shape::line(arc(-1.0), stroke));
     painter.add(egui::Shape::line(arc(1.0), stroke));
-    painter.circle_filled(c, 2.4, color);
+    painter.circle_filled(c, 1.9, color);
     if !open {
         // 闭眼：一道斜杠划过去
         painter.line_segment(
-            [egui::pos2(c.x - 8.0, c.y + 6.0), egui::pos2(c.x + 8.0, c.y - 6.0)],
+            [
+                egui::pos2(c.x - 6.0, c.y + 4.5),
+                egui::pos2(c.x + 6.0, c.y - 4.5),
+            ],
             stroke,
         );
     }

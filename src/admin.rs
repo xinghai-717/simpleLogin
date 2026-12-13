@@ -341,6 +341,21 @@ impl AdminState {
         self.overlay = Some(Overlay::Login);
     }
 
+    /// 退出登录：账号还在，所以直接锁回登录界面
+    pub fn logout(&mut self) {
+        tracing::info!("管理员退出登录");
+        self.permanent = false;
+        self.unlocked_until = None;
+        self.last_activity = Instant::now();
+        self.active_user = None;
+        self.license_login_note = None;
+        self.manage_password = None;
+        self.login.clear();
+        if self.has_accounts() {
+            self.overlay = Some(Overlay::Login);
+        }
+    }
+
     pub fn open_change(&mut self, username: Option<&str>) {
         self.change.clear();
         if let Some(name) = username {
