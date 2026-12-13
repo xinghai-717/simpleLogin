@@ -22,6 +22,13 @@ use crate::tray::TrayApp;
 use crate::update_manager::{UpdateManager, UpdateState};
 use crate::single_instance::Instance;
 
+/// 第一次启动时的窗口大小（点）。界面整体有 1.2 倍缩放，内容区约 650x433，
+/// 刚好放得下账号页的按钮和日志页的选项。之后就按用户拖出来的尺寸恢复。
+pub const DEFAULT_WINDOW: [f32; 2] = [780.0, 520.0];
+/// 界面能正常显示的下限。比这还小的窗口（比如老版本默认的 545x355 被记进 app.ron）
+/// 无论是新建还是恢复，都会被拉回默认大小。
+pub const MIN_WINDOW: [f32; 2] = [700.0, 450.0];
+
 pub struct MyApp {
     /// 托盘
     tray_app: Arc<TrayApp>,
@@ -144,7 +151,7 @@ fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     let size = ctx
         .input(|i| i.viewport().inner_rect)
         .map(|rect| rect.size())
-        .unwrap_or(egui::vec2(690.0, 440.0));
+        .unwrap_or(egui::vec2(DEFAULT_WINDOW[0], DEFAULT_WINDOW[1]));
     Some(egui::pos2(
         ((monitor.x - size.x) * 0.5).max(0.0),
         ((monitor.y - size.y) * 0.42).max(0.0),
@@ -323,6 +330,23 @@ impl eframe::App for MyApp {
             }
         } else if ctx.cumulative_pass_nr() == 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            // 老版本默认窗口是 545x355，这个尺寸会写进 app.ron，之后每次启动都按它恢复，
+            // 改了默认值也盖不掉。首帧发现窗口比可用下限还小，就拉到默认大小。
+            if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
+                if rect.width() < MIN_WINDOW[0] - 0.5 || rect.height() < MIN_WINDOW[1] - 0.5 {
+                    tracing::info!(
+                        "恢复出来的窗口过小({}x{})，调整为 {}x{}",
+                        rect.width().round(),
+                        rect.height().round(),
+                        DEFAULT_WINDOW[0],
+                        DEFAULT_WINDOW[1]
+                    );
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        DEFAULT_WINDOW[0],
+                        DEFAULT_WINDOW[1],
+                    )));
+                }
+            }
         }
         let resolved = self.app_theme.get_theme(ctx);
         if ctx.global_style().visuals.dark_mode != matches!(resolved, egui::Theme::Dark) {

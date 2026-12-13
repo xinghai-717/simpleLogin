@@ -6,8 +6,8 @@ use crate::widgets::{ToastLevel, ToastManager};
 pub struct AboutPage {
     click_count: u32,
     last_click_time: Option<Instant>,
-    /// 彩蛋窗是否开着
-    egg_open: bool,
+    /// 彩蛋是否已解锁（解锁后直接把文字插进页面里）
+    egg_unlocked: bool,
 }
 
 impl Default for AboutPage {
@@ -15,66 +15,26 @@ impl Default for AboutPage {
         Self {
             click_count: 0,
             last_click_time: None,
-            egg_open: false,
+            egg_unlocked: false,
         }
     }
 }
 
 impl AboutPage {
-    /// 版本号连点够次数后弹出的彩蛋卡片
-    fn show_egg_window(&mut self, ctx: &egui::Context, style: &egui::Style) {
-        let frame = egui::Frame::popup(style)
-            .inner_margin(egui::Margin::same(24))
-            .corner_radius(egui::CornerRadius::same(12))
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 8],
-                blur: 24,
-                spread: 0,
-                color: egui::Color32::from_black_alpha(60),
-            });
-
-        let resp = egui::Modal::new(egui::Id::new("egg_modal"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                // 定宽，避免窗口被右侧对齐的署名撑到满屏
-                ui.set_width(300.0);
-
-                ui.vertical_centered(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("感谢你使用 SimpleLogin")
-                            .size(18.0)
-                            .strong(),
-                    );
-                    ui.add_space(16.0);
-                });
-
-                ui.label(egui::RichText::new("未来就如星辰大海，").size(14.0));
-                ui.label(egui::RichText::new("既遥远莫测又璀璨可期。").size(14.0));
-
-                ui.add_space(10.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("——星海").size(13.0).weak());
-                });
-
-                ui.add_space(20.0);
-
-                let mut closed = false;
-                ui.vertical_centered(|ui| {
-                    if ui
-                        .add_sized([88.0, 26.0], egui::Button::new("关闭"))
-                        .clicked()
-                    {
-                        closed = true;
-                    }
-                });
-                closed
-            });
-
-        // 点关闭、按 Esc、点卡片外面，都收起来
-        if resp.inner || resp.should_close() {
-            self.egg_open = false;
-        }
+    /// 解锁后插在关于页里的那几行字
+    fn egg_text(ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.label(
+            egui::RichText::new("感谢你使用 SimpleLogin")
+                .size(15.0)
+                .strong(),
+        );
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("未来就如星辰大海，").size(13.0).weak());
+        ui.label(egui::RichText::new("既遥远莫测又璀璨可期。").size(13.0).weak());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new("——星海").size(12.0).weak());
+        });
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
@@ -105,7 +65,8 @@ impl AboutPage {
 
             if self.click_count >= 10 {
                 self.click_count = 0;
-                self.egg_open = true;
+                self.egg_unlocked = true;
+                toast_manager.push(ToastLevel::Success, "🎉 恭喜你发现了彩蛋！");
             } else if self.click_count >= 6 {
                 toast_manager.push(ToastLevel::Info, format!("还差 {} 次...", 10 - self.click_count));
             }
@@ -120,10 +81,9 @@ impl AboutPage {
             ui.hyperlink_to("GPLv3", "https://www.gnu.org/licenses/gpl-3.0.html");
         });
 
-        // 连续点够次数，弹一个小窗
-        if self.egg_open {
-            let style = ui.style();
-            self.show_egg_window(ui.ctx(), &style);
+        // 连点够次数，直接把话插在页面里
+        if self.egg_unlocked {
+            Self::egg_text(ui);
         }
 
         ui.add_space(10.0);

@@ -31,9 +31,11 @@ fn load_icon() -> egui::IconData {
 
 /// 构造原生窗口选项。渲染器由调用方决定（fastframe 会再覆盖一次）
 fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::NativeOptions {
+    // with_inner_size 只在第一次启动时生效，之后窗口尺寸由 app.ron 里的记录恢复
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(Arc::new(load_icon()))
-        .with_inner_size([690.0, 440.0])
+        .with_inner_size(crate::app::DEFAULT_WINDOW)
+        .with_min_inner_size(crate::app::MIN_WINDOW)
         .with_maximize_button(false)
         .with_visible(false);
 
