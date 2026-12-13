@@ -104,6 +104,19 @@ jobs:
               return match[1].toLowerCase() === 'x' ? 'checked' : 'unchecked';
             }
 
+            /** 取表单里某一段填的内容：从「### 字段名」到下一个「### 」之间 */
+            function sectionValue(body, heading) {
+              const lines = body.split(/\r?\n/);
+              const start = lines.findIndex((line) => line.trim() === `### ${heading}`);
+              if (start < 0) return '';
+              const content = [];
+              for (const line of lines.slice(start + 1)) {
+                if (/^###\s/.test(line.trim())) break;
+                content.push(line);
+              }
+              return content.join('\n').trim();
+            }
+
             /**
              * 标题还是模板占位语、勾了「没认真填写」、或必看的确认项没勾，
              * 自动打上「不规范」并说明原因。
@@ -122,7 +135,13 @@ jobs:
                 reasons.push(`勾选了「${ADMIT_PHRASE}」`);
               }
 
+              // 反馈「更新检查 / 下载更新」的人常常正是因为更新检查失败才来报的，
+              // 这种情况没法要求他确认自己在用最新版，这一条不强制
+              const scene = sectionValue(body, '出问题的功能');
+              const latestVersionOptional = scene.includes('更新');
+
               for (const phrase of REQUIRED_CHECKS) {
+                if (latestVersionOptional && phrase === '我已经在用最新版本') continue;
                 if (checkState(body, phrase) === 'unchecked') {
                   reasons.push(`没有勾选「${phrase}」`);
                 }
