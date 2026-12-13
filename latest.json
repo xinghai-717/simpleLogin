@@ -1,15 +1,15 @@
 {
-  "version": "2.2.5",
+  "version": "2.2.6",
   "force_update": false,
-  "pub_date": "2026-12-13T09:34:16Z",
-  "notes": "## SimpleLogin 2.2.5\n\n### 修复\n\n- **重启应用更新不再闪黑框**：以前更新装好点「立即重启」，会闪一下黑色命令行窗口（程序在里面 ping 等待旧进程退出）。现在改成不带窗口的方式延迟拉起新版本，重启过程干干净净\n\n### 改进\n\n- **问题反馈模板加了一条确认项**：「我已详细阅读当前版本到最新版本的 Releases 更新日志」，报「更新检查 / 下载更新」的问题时也不再强制勾「我已经在用最新版本」，因为那会儿本来就可能装不上新版\n- **功能建议模板加了一条确认项**：「我已下载安装过最新版本，并阅读了更新日志，确认新版本未实现此功能」，避免提一个早就做好的功能\n- 机器人会按表单分别校验这些确认项，没勾的照样标「不规范」\n\nCloses #8\nCloses #12\nCloses #13\nCloses #14",
+  "pub_date": "2026-12-13T10:36:49Z",
+  "notes": "## SimpleLogin 2.2.6\n\n### 新增\n\n- **授权文件带等级了**：「设置 → 高级」导入授权后，在「授权人」上面会多一行「授权等级」，显示 `L1-User` / `L2-Admin` / `L3-Owner`\n  - `L1-User`：给学生用\n  - `L2-Admin`：给老师或其他高级人员用\n  - `L3-Owner`：只有维护者本人用\n- 签发时用 `license-gen --level L1|L2|L3` 指定（也认 `L1-User` 这种完整写法），不写默认 `L3-Owner`\n- 以前签发的授权没有等级字段，会按 `L3-Owner` 显示，不用重新签\n\n等级目前只做标注，不改变权限，方便你一眼看出这把钥匙给了谁。\n\nCloses #18",
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
-      "signature": "aVi/zuajNv4j+N+bNY12tUSmnIXMLSVETKoPT03C0TwXTJit3NNgAphd1plknmoRI/ngwJzyKs+dnXEZgDyiAA==",
-      "checksum": "sha256:e2b29ebe217550b3d02cfbef0bec71f3d577829a9cd085ae3027b8b4add01b12",
+      "signature": "CNEtXKDBMzvfffemjj6asLAAT/bnygEcShHAeotfb9gptj04rfpY4jTZ/c0LWZmrwXYokiZfKCY6ZuDHVZKEBQ==",
+      "checksum": "sha256:cfedbafa172a571130a9a0089ebf121740777dda4d84dc68392feb1c3628ba20",
       "package_type": "binary",
-      "size": 36235776
+      "size": 36237312
     }
   }
 }
