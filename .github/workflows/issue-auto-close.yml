@@ -4,7 +4,7 @@ name: Issue Auto Close
 # - 不修复 / 重复 / 已实现：立即关闭
 # - 信息补充 / 无法复现：标记后 3 天内没有新动静就关闭；期间有修改则把标签摘掉
 # - 不规范：同上，窗口缩到 1 天
-# - 标题还是模板占位语、或勾了「没认真填写」，自动打上「不规范」并说明原因
+# - 标题还是模板占位语、勾了「没认真填写」、或者模板里的必看项没勾，自动打上「不规范」并说明原因
 # 「有新动静」= 打标签之后 issue 又被编辑或评论过（用打标签的时间点 + 60 秒宽限判断）。
 
 on:
@@ -87,8 +87,26 @@ jobs:
             const PLACEHOLDER_TITLE = '请修改此处为issue标题';
             const ADMIT_PHRASE = '我没认真填写就提交了 issue，同意此 issue 被直接关闭';
 
+            // 模板里必须勾的确认项（问题反馈三条、功能建议一条）。
+            // 只要出现在正文里就是「- [ ]」未勾选，说明提交前根本没对照着看一眼。
+            const REQUIRED_CHECKS = [
+              '我已经在用最新版本',
+              '我搜过现有 issue，没有重复',
+              '日志里已经去掉账号密码等个人信息',
+              '我搜过现有 issue 和讨论，没有重复',
+            ];
+
+            /** 某个确认项在正文里的状态：checked / unchecked / absent（这份表单没问这一项） */
+            function checkState(body, phrase) {
+              const escaped = phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+              const match = body.match(new RegExp(`-\\s*\\[( |x|X)\\]\\s*${escaped}`));
+              if (!match) return 'absent';
+              return match[1].toLowerCase() === 'x' ? 'checked' : 'unchecked';
+            }
+
             /**
-             * 标题还是模板占位语、或勾了「没认真填写」的，自动打上「不规范」并说明原因。
+             * 标题还是模板占位语、勾了「没认真填写」、或必看的确认项没勾，
+             * 自动打上「不规范」并说明原因。
              * 返回 true 表示这一轮刚打过标签，交给后续事件去处理计时。
              */
             async function ensureNonCompliant(issue, names) {
@@ -102,6 +120,12 @@ jobs:
               const body = issue.body || '';
               if (body.includes(`[x] ${ADMIT_PHRASE}`) || body.includes(`[X] ${ADMIT_PHRASE}`)) {
                 reasons.push(`勾选了「${ADMIT_PHRASE}」`);
+              }
+
+              for (const phrase of REQUIRED_CHECKS) {
+                if (checkState(body, phrase) === 'unchecked') {
+                  reasons.push(`没有勾选「${phrase}」`);
+                }
               }
 
               if (reasons.length === 0) return false;
