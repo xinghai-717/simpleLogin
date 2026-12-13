@@ -217,8 +217,10 @@ impl SettingsPage {
     ) {
         let is_l3 = self.is_l3();
 
-        ui.add(egui::Label::new(egui::RichText::new("安全").strong()));
-        ui.add(egui::Label::new(egui::RichText::new("管理员").strong()));
+        // 「安全」是板块名，比正文大一点、用主题的灰，但压不过页面顶部的「设置」
+        section_title(ui, "安全", 16.0);
+        ui.separator();
+        section_title(ui, "管理员", 14.0);
 
         ui.horizontal(|ui| {
             if !admin.has_accounts() {
@@ -379,7 +381,7 @@ impl SettingsPage {
     ) {
         let mut action: Option<AdvancedAction> = None;
 
-        ui.add(egui::Label::new(egui::RichText::new("高级").strong()));
+        section_title(ui, "高级", 16.0);
         ui.checkbox(&mut self.advanced_open, "启用高级选项");
         if !self.advanced_open {
             return;
@@ -693,6 +695,19 @@ impl SettingsPage {
             }
         }
     }
+}
+
+/// 板块标题：字号比正文稍大（但不超过页头「设置」的 heading），
+/// 颜色统一用主题的弱文本灰，别再拿 `.strong()` 当黑体标题用。
+fn section_title(ui: &mut egui::Ui, text: &str, size: f32) {
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(text)
+                .size(size)
+                .color(ui.visuals().weak_text_color()),
+        )
+        .selectable(false),
+    );
 }
 
 fn theme_label(t: AppTheme) -> &'static str {
