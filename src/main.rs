@@ -10,6 +10,7 @@ mod tray;
 mod autostart;
 mod auto_login_manager;
 mod update_manager;
+mod update_provider;
 mod single_instance;
 mod restart;
 

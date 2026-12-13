@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use shipup::{Updater, UpdateEvent};
 use std::time::Duration;
 use crate::update_manager::{InstallStage, UpdateMessage, UpdateState};
+use crate::update_provider::{pcl_manifest_url, PclProvider};
 
 /// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
 static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
@@ -103,7 +104,13 @@ pub fn run_update_worker(
             return;
         }
     };
-    let updater = match builder.manifest_url(get_manifest_url())
+    // 清单优先走 PCL 风格的接口，失败再回落到老的 last.json；
+    // 新格式没有签名字段，只能关掉清单验签，完整性靠 HTTPS + 包体 sha256
+    tracing::info!("检查更新：先请求 {}", pcl_manifest_url());
+    let updater = match builder
+        .provider(PclProvider::new(pcl_manifest_url()))
+        .require_signature(false)
+        .manifest_url(get_manifest_url())
         .public_key(include_str!(".././keys/ed25519.pub"))
         .timeout(Duration::from_secs(30))
         .dangerous_insecure_transport_protocol(true)
@@ -124,6 +131,11 @@ pub fn run_update_worker(
                 let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
                 return;
             }
+            tracing::info!("发现新版本 {}", update.version());
+            // 服务端下发的公告，界面显示在进度条下方
+            let _ = tx.send(UpdateMessage::Notes(
+                update.notes().map(|s| s.to_string()),
+            ));
             // 发现新版本
             let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
                 progress: 0.0,

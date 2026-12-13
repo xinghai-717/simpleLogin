@@ -1,0 +1,224 @@
+//! PCL 风格的更新清单源
+//!
+//! 服务端在 `serverupdate.wrh6.qzz.io/simple_login` 吐一份这样的 JSON：
+//!
+//! ```json
+//! {
+//!   "code": 0,
+//!   "data": {
+//!     "version_name": "Releases",
+//!     "version": "2.3.0",
+//!     "sha256": "…",
+//!     "release_note": "<summary>修了几个问题</summary>正文",
+//!     "url": "https://…/simplelogin.exe"
+//!   }
+//! }
+//! ```
+//!
+//! 客户端把它翻译成 shipup 的 Manifest，下载、校验、替换、重启还是走 shipup 那一套，
+//! 只有清单来源变了。这份格式没有签名字段，所以清单本身不再验 Ed25519，
+//! 靠 HTTPS + 包体 sha256 保证完整性；老的 `last.json` 继续留作备用端点。
+
+use std::time::Duration;
+
+use shipup::{Manifest, ReleaseProvider};
+
+/// 发布模式下的清单地址
+const PCL_URL_RELEASE: &str = "https://serverupdate.wrh6.qzz.io/simple_login";
+/// 调试构建指本地，跟老清单的行为保持一致
+const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
+
+pub fn pcl_manifest_url() -> &'static str {
+    if cfg!(debug_assertions) {
+        PCL_URL_DEBUG
+    } else {
+        PCL_URL_RELEASE
+    }
+}
+
+pub struct PclProvider {
+    url: String,
+}
+
+impl PclProvider {
+    pub fn new(url: impl Into<String>) -> Self {
+        Self { url: url.into() }
+    }
+}
+
+impl ReleaseProvider for PclProvider {
+    fn fetch_manifest_blocking(&self) -> shipup::Result<Manifest> {
+        let client = reqwest::blocking::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| shipup::UpdateError::Network(format!("创建 HTTP 客户端失败: {e}")))?;
+
+        let resp = client
+            .get(&self.url)
+            .send()
+            .map_err(|e| shipup::UpdateError::Network(format!("请求 {} 失败: {e}", self.url)))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(shipup::UpdateError::HttpStatus {
+                status_code: status.as_u16(),
+                message: format!("更新清单接口返回 {status}"),
+            });
+        }
+
+        let body = resp
+            .text()
+            .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
+
+        manifest_from_json(&body)
+    }
+}
+
+/// 把 PCL 风格 JSON 翻译成 shipup 的 Manifest
+fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
+    let root: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| shipup::UpdateError::ManifestParse(format!("更新清单不是合法 JSON: {e}")))?;
+
+    // code 非 0 说明服务端明确表示「没有更新/请求有误」
+    if let Some(code) = root.get("code") {
+        let code_num = code
+            .as_i64()
+            .or_else(|| code.as_str().and_then(|s| s.trim().parse().ok()))
+            .unwrap_or(0);
+        if code_num != 0 {
+            return Err(shipup::UpdateError::ManifestParse(format!(
+                "更新清单返回 code={code_num}，不是有效的更新信息"
+            )));
+        }
+    }
+
+    // 端点上也允许直接挂老的 last.json，认出来就按原样用
+    if root.get("data").is_none() {
+        return Manifest::from_json_str(body);
+    }
+
+    let data = root.get("data").ok_or_else(|| {
+        shipup::UpdateError::ManifestParse("更新清单缺少 data 字段".to_string())
+    })?;
+
+    let version = data
+        .get("version")
+        .map(json_to_text)
+        .unwrap_or_default();
+    let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse(
+            "更新清单缺少 version".to_string(),
+        ));
+    }
+
+    let url = data
+        .get("url")
+        .or_else(|| data.get("download_url"))
+        .map(json_to_text)
+        .unwrap_or_default();
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse(
+            "更新清单缺少 url".to_string(),
+        ));
+    }
+
+    let sha256 = data
+        .get("sha256")
+        .map(json_to_text)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("sha256:")
+        .to_string();
+    if sha256.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse(
+            "更新清单缺少 sha256".to_string(),
+        ));
+    }
+
+    let note = data
+        .get("release_note")
+        .map(json_to_text)
+        .map(|s| clean_note(&s))
+        .unwrap_or_default();
+
+    let target = shipup::current_target_triple();
+    let manifest = serde_json::json!({
+        "version": version,
+        "notes": note,
+        "packages": {
+            // 不管服务端声明什么，都按当前这台机器的 target 落一条记录
+            target: {
+                "url": url,
+                "checksum": format!("sha256:{sha256}"),
+                "package_type": "binary",
+            }
+        }
+    });
+
+    Manifest::from_json_str(&manifest.to_string())
+}
+
+/// JSON 里的值可能是字符串也可能是数字，统一转成文本
+fn json_to_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.to_string(),
+        serde_json::Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+/// 公告里允许写一点 HTML 味道的标签（PCL 的 `<summary>`），界面上只显示纯文本
+fn clean_note(raw: &str) -> String {
+    let mut out = raw
+        .replace("<summary>", "")
+        .replace("</summary>", "\n")
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n");
+    out = out.trim().to_string();
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 解析完整清单() {
+        let body = r#"{
+            "code": 0,
+            "data": {
+                "version_name": "Releases",
+                "version": "2.3.0",
+                "sha256": "abc123",
+                "release_note": "<summary>更新</summary>正文",
+                "url": "https://example.com/a.exe"
+            }
+        }"#;
+        let manifest = manifest_from_json(body).expect("应该能解析");
+        assert_eq!(manifest.version.to_string(), "2.3.0");
+        assert_eq!(manifest.notes.as_deref(), Some("更新\n正文"));
+        let pkg = manifest
+            .packages
+            .get(shipup::current_target_triple().as_str())
+            .expect("应该有当前平台的包");
+        assert_eq!(pkg.checksum.as_deref(), Some("sha256:abc123"));
+    }
+
+    #[test]
+    fn 版本号省略v前缀() {
+        let body = r#"{"code":0,"data":{"version":"v1.2.3","sha256":"x","url":"https://e/a.exe"}}"#;
+        let manifest = manifest_from_json(body).expect("应该能解析");
+        assert_eq!(manifest.version.to_string(), "1.2.3");
+    }
+
+    #[test]
+    fn code_非零要报错() {
+        let body = r#"{"code":1,"data":{}}"#;
+        assert!(manifest_from_json(body).is_err());
+    }
+}

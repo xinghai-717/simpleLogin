@@ -21,6 +21,20 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
+/// 服务端清单里带的更新公告，显示在进度条下方
+fn show_release_notes(ui: &mut egui::Ui, notes: Option<&str>) {
+    let Some(text) = notes.map(str::trim).filter(|s| !s.is_empty()) else {
+        return;
+    };
+    ui.add_space(8.0);
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_max_width(BAR_WIDTH + 40.0);
+        ui.label(egui::RichText::new("更新公告").strong());
+        ui.add_space(2.0);
+        ui.label(egui::RichText::new(text).size(12.0));
+    });
+}
+
 pub struct AboutPage {
     click_count: u32,
     last_click_time: Option<Instant>,
@@ -158,6 +172,8 @@ impl AboutPage {
                 if ui.button("取消下载").clicked() {
                     update_manager.request_cancel();
                 }
+
+                show_release_notes(ui, update_manager.release_notes.as_deref());
             }
             UpdateState::Cancelling => {
                 ui.horizontal(|ui| {
@@ -196,6 +212,8 @@ impl AboutPage {
 
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("安装期间请不要关闭程序，这一步无法取消。").size(12.0).weak());
+
+                show_release_notes(ui, update_manager.release_notes.as_deref());
             }
             UpdateState::ReadyToRestart => {
                 ui.colored_label(egui::Color32::GREEN, "更新已下载完成！");

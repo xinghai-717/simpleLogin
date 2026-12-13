@@ -38,7 +38,27 @@ Windows 上的校园网认证客户端，用来替代浏览器里的锐捷 RG-SM
 
 ## 更新
 
-启动后联网查一次清单，一个 Cloudflare Worker 在反代仓库里的 `latest.json`。有新版本就后台下载当前 exe，比完 SHA-256、验完 Ed25519 签名再替换，然后自己重启。清单和安装包都由本地私钥签名，公钥编在程序里。
+启动后联网查一次清单。默认先请求 `https://serverupdate.wrh6.qzz.io/simple_login`，那里可以挂一份
+PCL 风格的下发 JSON：
+
+```json
+{
+  "code": 0,
+  "data": {
+    "version_name": "Releases",
+    "version": "2.3.0",
+    "sha256": "…",
+    "release_note": "<summary>标题</summary>正文",
+    "url": "https://…/simplelogin.exe"
+  }
+}
+```
+
+客户端把它翻译成 shipup 的清单再走下载。这个接口挂了（非 0 code、请求失败）就回落到原来那个
+反代 `last.json` 的地址；这个路径直接挂 `last.json` 也能用。`release_note` 会显示在下载/安装进度条下方。
+
+新格式没有签名字段，所以清单本身不验 Ed25519，完整性靠 HTTPS + 包体 SHA-256；下载下来以后照样比
+SHA-256 再替换、重启。
 
 ## 认证
 

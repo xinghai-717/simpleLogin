@@ -78,6 +78,8 @@ pub enum UpdateState {
 /// 传递给后台线程的结果/进度消息
 pub enum UpdateMessage {
     State(UpdateState),
+    /// 服务端清单里带的更新公告
+    Notes(Option<String>),
     ReadyToRestart(Update),
 }
 
@@ -87,6 +89,8 @@ pub struct UpdateManager {
     update_rx: Option<Receiver<UpdateMessage>>,
     pub pending_update: Option<Update>,
     pub is_auto_restart: bool,
+    /// 服务端下发的更新公告，界面显示在进度条下方
+    pub release_notes: Option<String>,
     /// 发出取消的时间，用来判断下载线程是不是卡住不回
     cancel_requested_at: Option<Instant>,
 }
@@ -99,6 +103,7 @@ impl UpdateManager {
             update_rx: None,
             pending_update: None,
             is_auto_restart: false,
+            release_notes: None,
             cancel_requested_at: None,
         }
     }
@@ -136,6 +141,8 @@ impl UpdateManager {
 
         self.is_auto_restart = auto_restart;
         self.state = UpdateState::Checking;
+        // 上一轮的公告留着会串台
+        self.release_notes = None;
         // 上一次取消的线程还活着时不要清标志，否则它会把刚收到的取消又忘掉
         if !crate::updater::is_worker_busy() {
             self.cancel_flag.store(false, Ordering::Relaxed);
@@ -176,6 +183,9 @@ impl UpdateManager {
                                 self.update_rx = None;
                             }
                         }
+                    }
+                    UpdateMessage::Notes(notes) => {
+                        self.release_notes = notes.filter(|n| !n.trim().is_empty());
                     }
                     UpdateMessage::ReadyToRestart(update) => {
                         self.state = UpdateState::ReadyToRestart;
