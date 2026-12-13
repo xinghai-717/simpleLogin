@@ -3,10 +3,6 @@ description: 登录失败、界面异常、崩溃等，用这个模板
 title: "[请修改此处为issue标题，否则你的issue将可能被自动关闭]"
 labels: ["bug"]
 body:
-  - type: markdown
-    attributes:
-      value: |
-        日志在应用「日志」页点「打开日志目录」就能找到，文件名形如 `simplelogin.log.2026-12-13`。
   - type: checkboxes
     id: checks
     attributes:
@@ -104,7 +100,7 @@ body:
     id: logs
     attributes:
       label: 日志
-      description: 直接粘贴日志原文，或把日志文件拖进这个框上传
+      description: 日志在应用「日志」页点「打开日志目录」就能找到，文件名形如 `simplelogin.log.2026-12-13`。直接粘贴日志原文，或把日志文件拖进这个框上传
       render: text
     validations:
       required: true
