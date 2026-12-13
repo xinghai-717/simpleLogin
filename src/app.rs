@@ -425,6 +425,12 @@ impl eframe::App for MyApp {
         }
         self.update_manager.tick(ctx);
 
+        // 取消请求发出后如果迟迟等不到下载线程收尾，直接把界面放开，别让人卡在「正在取消」
+        if self.update_manager.settle_cancel(Duration::from_secs(8)) {
+            self.toast_manager.push(ToastLevel::Info, "已取消更新");
+            self.last_update_state = UpdateState::Idle;
+        }
+
         let current_state = self.update_manager.state.clone();
         if current_state != self.last_update_state {
             match &current_state {
@@ -442,6 +448,10 @@ impl eframe::App for MyApp {
                     // 检查成功且没有新版本，同样算一次有效检查
                     tracing::info!("更新检查完成：已是最新版本");
                     self.mark_update_checked();
+                }
+                UpdateState::Cancelled => {
+                    self.toast_manager.push(ToastLevel::Info, "已取消更新");
+                    self.update_manager.state = UpdateState::Idle;
                 }
                 UpdateState::ReadyToRestart => {
                     if self.update_manager.is_auto_restart {

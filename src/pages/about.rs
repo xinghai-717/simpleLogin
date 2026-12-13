@@ -156,8 +156,22 @@ impl AboutPage {
 
                 ui.add_space(6.0);
                 if ui.button("取消下载").clicked() {
-                    update_manager.cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    update_manager.request_cancel();
                 }
+            }
+            UpdateState::Cancelling => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("正在取消更新...");
+                });
+                ui.label(
+                    egui::RichText::new("正在等当前连接断开，几秒内会自动结束。")
+                        .size(12.0)
+                        .weak(),
+                );
+            }
+            UpdateState::Cancelled => {
+                ui.label("已取消更新。");
             }
             UpdateState::Installing { stage } => {
                 ui.label("正在安装更新...");
@@ -181,7 +195,7 @@ impl AboutPage {
                 });
 
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("安装期间请不要关闭程序。").size(12.0).weak());
+                ui.label(egui::RichText::new("安装期间请不要关闭程序，这一步无法取消。").size(12.0).weak());
             }
             UpdateState::ReadyToRestart => {
                 ui.colored_label(egui::Color32::GREEN, "更新已下载完成！");

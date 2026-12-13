@@ -1,6 +1,7 @@
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use eframe::egui;
 use shipup::Update;
 use crate::updater::run_update_worker;
@@ -64,6 +65,10 @@ pub enum UpdateState {
     },
     /// 下载完成，正在安装
     Installing { stage: InstallStage },
+    /// 用户点了取消，正在等下载线程收尾
+    Cancelling,
+    /// 已按用户要求取消
+    Cancelled,
     /// 准备重启
     ReadyToRestart,
     /// 出错
@@ -82,6 +87,8 @@ pub struct UpdateManager {
     update_rx: Option<Receiver<UpdateMessage>>,
     pub pending_update: Option<Update>,
     pub is_auto_restart: bool,
+    /// 发出取消的时间，用来判断下载线程是不是卡住不回
+    cancel_requested_at: Option<Instant>,
 }
 
 impl UpdateManager {
@@ -92,7 +99,36 @@ impl UpdateManager {
             update_rx: None,
             pending_update: None,
             is_auto_restart: false,
+            cancel_requested_at: None,
         }
+    }
+
+    /// 用户点了取消：立刻给出反馈，剩下的交给下载线程收尾
+    pub fn request_cancel(&mut self) {
+        if !matches!(self.state, UpdateState::Downloading { .. } | UpdateState::Checking) {
+            return;
+        }
+        self.cancel_flag.store(true, Ordering::Relaxed);
+        self.cancel_requested_at = Some(Instant::now());
+        self.state = UpdateState::Cancelling;
+    }
+
+    /// 取消后迟迟等不到下载线程回话时，直接放开界面，别让用户永远卡在「正在取消」
+    pub fn settle_cancel(&mut self, timeout: Duration) -> bool {
+        if !matches!(self.state, UpdateState::Cancelling) {
+            return false;
+        }
+        if self
+            .cancel_requested_at
+            .map_or(true, |t| t.elapsed() >= timeout)
+        {
+            self.state = UpdateState::Idle;
+            self.cancel_requested_at = None;
+            // 丢掉通道，下载线程之后发来的进度直接作废
+            self.update_rx = None;
+            return true;
+        }
+        false
     }
 
     pub fn start_check(&mut self, auto_restart: bool) {
@@ -100,7 +136,10 @@ impl UpdateManager {
 
         self.is_auto_restart = auto_restart;
         self.state = UpdateState::Checking;
-        self.cancel_flag.store(false, Ordering::Relaxed);
+        // 上一次取消的线程还活着时不要清标志，否则它会把刚收到的取消又忘掉
+        if !crate::updater::is_worker_busy() {
+            self.cancel_flag.store(false, Ordering::Relaxed);
+        }
 
         let (tx, rx) = channel();
         self.update_rx = Some(rx);
@@ -116,10 +155,26 @@ impl UpdateManager {
             if let Ok(event) = rx.try_recv() {
                 match event {
                     UpdateMessage::State(state) => {
-                        self.state = state;
-                        // 只有 Error 和 UpToDate 才清理通道
-                        if matches!(self.state, UpdateState::Error(_) | UpdateState::UpToDate) {
-                            self.update_rx = None;
+                        // 取消已经发出、线程还在吐进度时，别让进度条把「正在取消」顶掉
+                        let still_cancelling = matches!(self.state, UpdateState::Cancelling)
+                            && matches!(
+                                state,
+                                UpdateState::Downloading { .. } | UpdateState::Installing { .. }
+                            );
+                        if still_cancelling {
+                            ctx.request_repaint_after(Duration::from_millis(100));
+                        } else {
+                            self.state = state;
+                            if !matches!(self.state, UpdateState::Cancelling) {
+                                self.cancel_requested_at = None;
+                            }
+                            // 只有终态才清理通道
+                            if matches!(
+                                self.state,
+                                UpdateState::Error(_) | UpdateState::UpToDate | UpdateState::Cancelled
+                            ) {
+                                self.update_rx = None;
+                            }
                         }
                     }
                     UpdateMessage::ReadyToRestart(update) => {

@@ -1,8 +1,74 @@
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use shipup::{Updater, UpdateEvent};
 use std::time::Duration;
 use crate::update_manager::{InstallStage, UpdateMessage, UpdateState};
+
+/// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
+static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
+
+/// 更新线程占位标记，线程结束（含提前 return）自动释放
+struct BusyGuard;
+
+impl BusyGuard {
+    fn acquire() -> Option<Self> {
+        WORKER_BUSY
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| BusyGuard)
+    }
+}
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        WORKER_BUSY.store(false, Ordering::SeqCst);
+    }
+}
+
+/// 上一次更新线程是否还没退出
+pub fn is_worker_busy() -> bool {
+    WORKER_BUSY.load(Ordering::Relaxed)
+}
+
+/// 清掉取消或失败后残留的半截更新包
+///
+/// shipup 只在下载并校验通过后才删临时文件，中途取消/报错会把
+/// `simplelogin.exe.<hash>.<rand>.shipup.tmp`（或跨进程续传用的 `.shipup.partial`）
+/// 留在程序目录，另外 %TEMP% 下还会留下 shipup_installer_* 目录。这些文件没有用处，
+/// 只会占地方，也不该让用户自己去删。
+fn cleanup_partial_downloads() {
+    let mut removed = 0usize;
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    if name.ends_with(".shipup.tmp") || name.ends_with(".shipup.partial") {
+                        if std::fs::remove_file(entry.path()).is_ok() {
+                            tracing::info!("已清理未完成的更新包: {}", name);
+                            removed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("shipup_installer_") && std::fs::remove_dir_all(entry.path()).is_ok() {
+                tracing::info!("已清理更新临时目录: {}", name);
+                removed += 1;
+            }
+        }
+    }
+
+    if removed == 0 {
+        tracing::debug!("没有残留的更新临时文件");
+    }
+}
 
 fn get_manifest_url() -> &'static str {
     // 这里必须看编译期：debug 构建指向本地调试服务器，
@@ -20,6 +86,15 @@ pub fn run_update_worker(
     _auto_restart: bool, // 内部不再需要这个参数了
 ) {
     let _ = tx.send(UpdateMessage::State(UpdateState::Checking));
+
+    // 上一次的下载线程可能还卡在连接上，同时开两个会互相踩临时文件
+    let Some(_busy) = BusyGuard::acquire() else {
+        tracing::warn!("上一次更新线程还没退出，本次检查跳过");
+        let _ = tx.send(UpdateMessage::State(UpdateState::Error(
+            "上一次更新还没收尾，请稍后再试".to_string(),
+        )));
+        return;
+    };
 
     let builder = match Updater::builder().current_version(env!("CARGO_PKG_VERSION")) {
         Ok(b) => b,
@@ -43,6 +118,12 @@ pub fn run_update_worker(
 
     match updater.check() {
         Ok(Some(update)) => {
+            // 检查阶段就被取消的话，别再开始下载
+            if cancel_flag.load(Ordering::Relaxed) {
+                tracing::info!("检查更新期间收到取消指令，跳过下载");
+                let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
+                return;
+            }
             // 发现新版本
             let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
                 progress: 0.0,
@@ -105,11 +186,21 @@ pub fn run_update_worker(
 
             match result {
                 Ok(_) => {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        tracing::warn!("取消指令发出时更新其实已经完成，按完成处理");
+                    }
                     // 统一下发对象，交给主线程决定
                     let _ = tx.send(UpdateMessage::ReadyToRestart(update));
                 }
                 Err(e) => {
-                    let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
+                    // 不管是取消还是出错，半截的包都留着没用
+                    cleanup_partial_downloads();
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        tracing::info!("更新已按用户要求取消");
+                        let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
+                    } else {
+                        let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
+                    }
                 }
             }
         }
