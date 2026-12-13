@@ -1,5 +1,5 @@
 name: 功能建议
-description: 想加点什么、改点什么，用这个模板
+description: 提出一些新的功能请求或建议
 title: "[请修改此处为issue标题，否则你的issue将可能被自动关闭]"
 labels: ["增强"]
 body:
@@ -13,15 +13,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        请重点说清楚**你遇到的麻烦**，而不只是「加个按钮」这样的结论。
-        同一件事换个做法往往更省事，把场景写清楚更容易被采纳。
+        请重点说清楚**你遇到的麻烦**，而不只是加个按钮这样的结论。
+        同一件事换个说法往往更省事，把需求写清楚更容易被采纳。
 
   - type: textarea
     id: problem
     attributes:
       label: 想解决什么问题
-      description: 现在哪里别扭、麻烦、缺失
-      placeholder: 每次换校区都要重新填认证地址，容易填错
+      description: 详细描述你想解决的问题
     validations:
       required: true
 
@@ -29,7 +28,7 @@ body:
     id: proposal
     attributes:
       label: 期望的做法
-      description: 你希望软件怎么表现，有界面草图也可以贴
+      description: 你希望软件怎么表现
     validations:
       required: true
 
@@ -37,14 +36,14 @@ body:
     id: alternatives
     attributes:
       label: 备选方案
-      description: 有没有别的思路，或者现在你是怎么绕过去的
+      description: 有没有别的思路，或者你现在是怎么绕过的
 
   - type: dropdown
     id: area
     attributes:
       label: 涉及的部分
       options:
-        - 校园网登录 / 下线
+        - 登录 / 下线
         - 自动重连
         - 开机自启 / 托盘
         - 更新检查
@@ -58,4 +57,4 @@ body:
     id: extra
     attributes:
       label: 补充信息
-      description: 截图、参考软件、相关链接都放这里
+      description: 截图、参考软件、相关链接等
