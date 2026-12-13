@@ -97,6 +97,15 @@ python tools\license_gen.py --verify license.key   # 校验一份授权
 python tools\license_gen.py --selftest             # 跑 Ed25519 官方测试向量
 ```
 
+想要界面版就双击 `tools\授权工具.bat`，或者：
+
+```
+python tools\license_gui.py
+```
+
+界面版依赖 PySide6（`pip install PySide6`），签名逻辑和上面两个完全共用，
+签发、校验、复制、存文件都在一个窗口里。
+
 ## 编译
 
 需要 Rust 1.98 以上和 MSVC 工具链。
