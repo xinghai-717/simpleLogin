@@ -60,6 +60,23 @@ impl SettingsPage {
         smp_config: &mut SmpConfig,
         admin: &mut AdminState,
     ) {
+        // 高级展开后一屏放不下，整页可以滚
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                self.content(ui, app_theme, memory, toast_manager, smp_config, admin);
+            });
+    }
+
+    fn content(
+        &mut self,
+        ui: &mut egui::Ui,
+        app_theme: &mut AppTheme,
+        memory: &Option<u64>,
+        toast_manager: &mut ToastManager,
+        smp_config: &mut SmpConfig,
+        admin: &mut AdminState,
+    ) {
         let mb = memory
             .map(|b| format!("{:.1} MB", b as f64 / 1024.0 /1024.0))
             .unwrap_or_else(|| "N/A".to_string());
