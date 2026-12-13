@@ -321,10 +321,10 @@ impl SettingsPage {
             }
         });
 
-        // 拖拽导入
+        // 直接把文件拖进窗口也能导入
         if let Some(path) = ui
             .ctx()
-            .input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()))
+            .input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()))
         {
             action = Some(AdvancedAction::ImportFile(path));
         }
