@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use shipup::{Updater, UpdateEvent};
 use std::time::Duration;
-use crate::update_manager::{UpdateMessage, UpdateState};
+use crate::update_manager::{InstallStage, UpdateMessage, UpdateState};
 
 fn get_manifest_url() -> &'static str {
     // 这里必须看编译期：debug 构建指向本地调试服务器，
@@ -44,17 +44,60 @@ pub fn run_update_worker(
     match updater.check() {
         Ok(Some(update)) => {
             // 发现新版本
-            let _ = tx.send(UpdateMessage::State(UpdateState::Downloading { progress: 0.0 }));
+            let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
+                progress: 0.0,
+                downloaded: 0,
+                total: None,
+                speed: None,
+            }));
 
             // 使用带进度回调的安装
             let tx_clone = tx.clone();
             let result = update.download_and_install_with_cancellation(
                 Some(cancel_flag.clone()),
                 move |event| match event {
-                    UpdateEvent::DownloadProgress { percent, .. } => {
-                        if let Some(p) = percent {
-                            let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading { progress: p }));
-                        }
+                    UpdateEvent::DownloadStarted { total_bytes } => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading {
+                            progress: 0.0,
+                            downloaded: 0,
+                            total: total_bytes,
+                            speed: None,
+                        }));
+                    }
+                    UpdateEvent::DownloadProgress {
+                        downloaded_bytes,
+                        total_bytes,
+                        percent,
+                        speed_bytes_per_sec,
+                        ..
+                    } => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading {
+                            progress: percent.unwrap_or(0.0),
+                            downloaded: downloaded_bytes,
+                            total: total_bytes,
+                            speed: speed_bytes_per_sec,
+                        }));
+                    }
+                    // 下载完了才开始安装，这几步单独成阶段，界面上的第二条进度条靠它们推进
+                    UpdateEvent::VerifyingChecksum => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
+                            stage: InstallStage::Checksum,
+                        }));
+                    }
+                    UpdateEvent::VerifyingSignature => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
+                            stage: InstallStage::Signature,
+                        }));
+                    }
+                    UpdateEvent::ExtractingArchive => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
+                            stage: InstallStage::Extracting,
+                        }));
+                    }
+                    UpdateEvent::Installing => {
+                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
+                            stage: InstallStage::Replacing,
+                        }));
                     }
                     _ => {}
                 },

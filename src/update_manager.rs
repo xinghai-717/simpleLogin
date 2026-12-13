@@ -5,6 +5,43 @@ use eframe::egui;
 use shipup::Update;
 use crate::updater::run_update_worker;
 
+/// 下载完成后的安装阶段
+///
+/// 下载和安装是两件事：下载能给出真实百分比，安装只能知道走到哪一步，
+/// 所以界面用两条进度条，安装那条按阶段推进。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallStage {
+    /// 校验 SHA-256
+    Checksum,
+    /// 验证 Ed25519 签名
+    Signature,
+    /// 解压更新包
+    Extracting,
+    /// 替换程序文件
+    Replacing,
+}
+
+impl InstallStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Checksum => "校验文件完整性",
+            Self::Signature => "验证更新签名",
+            Self::Extracting => "解压更新包",
+            Self::Replacing => "替换程序文件",
+        }
+    }
+
+    /// 阶段推进用的近似进度（0.0 - 1.0）
+    pub fn fraction(self) -> f32 {
+        match self {
+            Self::Checksum => 0.2,
+            Self::Signature => 0.4,
+            Self::Extracting => 0.65,
+            Self::Replacing => 0.9,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 /// 更新状态
 pub enum UpdateState {
@@ -14,8 +51,19 @@ pub enum UpdateState {
     Checking,
     /// 已是最新版本
     UpToDate,
-    /// 正在下载 (0.0 - 100.0)
-    Downloading { progress: f32 },
+    /// 正在下载
+    Downloading {
+        /// 百分比 0.0 - 100.0
+        progress: f32,
+        /// 已下载字节
+        downloaded: u64,
+        /// 总字节，未知时为 None
+        total: Option<u64>,
+        /// 瞬时速度（字节/秒）
+        speed: Option<u64>,
+    },
+    /// 下载完成，正在安装
+    Installing { stage: InstallStage },
     /// 准备重启
     ReadyToRestart,
     /// 出错

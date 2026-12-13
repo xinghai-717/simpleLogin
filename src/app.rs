@@ -428,7 +428,11 @@ impl eframe::App for MyApp {
         let current_state = self.update_manager.state.clone();
         if current_state != self.last_update_state {
             match &current_state {
-                UpdateState::Downloading { progress } if *progress == 0.0 => {
+                // 刚开始下载（进度还是 0）才算「发现新版本」，避免下载中被后续进度事件重复触发
+                UpdateState::Downloading { progress, .. }
+                    if *progress == 0.0
+                        && !matches!(self.last_update_state, UpdateState::Downloading { .. }) =>
+                {
                     if self.update_manager.is_auto_restart {
                         self.toast_manager.push(ToastLevel::Info, "发现新版本，正在后台静默下载并安装...");
                     }

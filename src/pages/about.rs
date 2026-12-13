@@ -3,6 +3,24 @@ use eframe::egui;
 use crate::update_manager::{UpdateManager, UpdateState};
 use crate::widgets::{ToastLevel, ToastManager};
 
+/// 下载条与安装条统一宽度，避免两条切换时横向跳动
+const BAR_WIDTH: f32 = 260.0;
+
+/// 把字节数写成 12.3 MB 这种形式
+fn human_bytes(n: u64) -> String {
+    const K: f64 = 1024.0;
+    let v = n as f64;
+    if v < K {
+        format!("{:.0} B", v)
+    } else if v < K * K {
+        format!("{:.1} KB", v / K)
+    } else if v < K * K * K {
+        format!("{:.1} MB", v / (K * K))
+    } else {
+        format!("{:.2} GB", v / (K * K * K))
+    }
+}
+
 pub struct AboutPage {
     click_count: u32,
     last_click_time: Option<Instant>,
@@ -101,12 +119,69 @@ impl AboutPage {
                     ui.label("正在检查更新...");
                 });
             }
-            UpdateState::Downloading { progress } => {
-                ui.label("正在下载更新并安装...");
-                ui.add(egui::ProgressBar::new(*progress / 100.0).show_percentage());
+            UpdateState::Downloading { progress, downloaded, total, speed } => {
+                ui.label("正在下载更新...");
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("下载");
+                    ui.add(
+                        egui::ProgressBar::new(*progress / 100.0)
+                            .desired_width(BAR_WIDTH)
+                            .show_percentage(),
+                    );
+                });
+                let size_text = match total {
+                    Some(t) => format!("{} / {}", human_bytes(*downloaded), human_bytes(*t)),
+                    None => human_bytes(*downloaded),
+                };
+                let speed_text = match speed {
+                    Some(s) if *s > 0 => format!("  ·  {}/s", human_bytes(*s)),
+                    _ => String::new(),
+                };
+                ui.label(
+                    egui::RichText::new(format!("{}{}", size_text, speed_text))
+                        .size(12.0)
+                        .weak(),
+                );
+
+                ui.horizontal(|ui| {
+                    ui.label("安装");
+                    ui.add(
+                        egui::ProgressBar::new(0.0)
+                            .desired_width(BAR_WIDTH)
+                            .text("等待下载完成"),
+                    );
+                });
+
+                ui.add_space(6.0);
                 if ui.button("取消下载").clicked() {
                     update_manager.cancel_flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+            }
+            UpdateState::Installing { stage } => {
+                ui.label("正在安装更新...");
+                ui.add_space(6.0);
+
+                ui.horizontal(|ui| {
+                    ui.label("下载");
+                    ui.add(
+                        egui::ProgressBar::new(1.0)
+                            .desired_width(BAR_WIDTH)
+                            .text("已完成"),
+                    );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("安装");
+                    ui.add(
+                        egui::ProgressBar::new((*stage).fraction())
+                            .desired_width(BAR_WIDTH)
+                            .text((*stage).label()),
+                    );
+                });
+
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("安装期间请不要关闭程序。").size(12.0).weak());
             }
             UpdateState::ReadyToRestart => {
                 ui.colored_label(egui::Color32::GREEN, "更新已下载完成！");
