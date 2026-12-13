@@ -112,6 +112,10 @@ impl AboutPage {
             ui.add(egui::Label::new("开源协议:").selectable(false));
             ui.hyperlink_to("GPLv3", "https://www.gnu.org/licenses/gpl-3.0.html");
         });
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new("管理员邮箱:").selectable(false));
+            ui.hyperlink_to("xinghai_717@outlook.com", "mailto:xinghai_717@outlook.com");
+        });
 
         // 连点够次数，直接把话插在页面里
         if self.egg_unlocked {
