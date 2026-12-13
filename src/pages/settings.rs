@@ -217,10 +217,10 @@ impl SettingsPage {
     ) {
         let is_l3 = self.is_l3();
 
-        // 「安全」是板块名，比正文大一点、用主题的灰，但压不过页面顶部的「设置」
-        section_title(ui, "安全", 16.0);
+        // 「安全」是板块名，比正文大一点、颜色跟页头「设置」一致，但压不过它的字号
+        section_title(ui, "安全", 16.0, ui.visuals().text_color());
         ui.separator();
-        section_title(ui, "管理员", 14.0);
+        section_title(ui, "管理员", 14.0, ui.visuals().weak_text_color());
 
         ui.horizontal(|ui| {
             if !admin.has_accounts() {
@@ -381,7 +381,7 @@ impl SettingsPage {
     ) {
         let mut action: Option<AdvancedAction> = None;
 
-        section_title(ui, "高级", 16.0);
+        section_title(ui, "高级", 16.0, ui.visuals().text_color());
         ui.checkbox(&mut self.advanced_open, "启用高级选项");
         if !self.advanced_open {
             return;
@@ -697,16 +697,12 @@ impl SettingsPage {
     }
 }
 
-/// 板块标题：字号比正文稍大（但不超过页头「设置」的 heading），
-/// 颜色统一用主题的弱文本灰，别再拿 `.strong()` 当黑体标题用。
-fn section_title(ui: &mut egui::Ui, text: &str, size: f32) {
+/// 板块标题：字号比正文稍大（但不超过页头「设置」的 heading）。
+/// 主板块（安全 / 高级）跟「设置」同色，子项（管理员）用弱文本灰压一级。
+fn section_title(ui: &mut egui::Ui, text: &str, size: f32, color: egui::Color32) {
     ui.add(
-        egui::Label::new(
-            egui::RichText::new(text)
-                .size(size)
-                .color(ui.visuals().weak_text_color()),
-        )
-        .selectable(false),
+        egui::Label::new(egui::RichText::new(text).size(size).color(color))
+            .selectable(false),
     );
 }
 
