@@ -154,16 +154,27 @@ jobs:
                 issue_number: issue.number,
                 labels: ['不规范'],
               });
-              await github.rest.issues.createComment({
+
+              // 同一条 issue 可能同时触发多次运行（opened + edited 等），
+              // 已经有人说明过就不再刷第二遍同样的评论
+              const comments = await github.paginate(github.rest.issues.listComments, {
                 ...context.repo,
                 issue_number: issue.number,
-                body: [
-                  '已自动标记为「不规范」，原因：',
-                  ...reasons.map((r) => `- ${r}`),
-                  '',
-                  '请在 1 天内按模板改好（改标题、把内容补全），否则会自动关闭。',
-                ].join('\n'),
+                per_page: 100,
               });
+              const explained = comments.some((c) => (c.body || '').startsWith('已自动标记为「不规范」'));
+              if (!explained) {
+                await github.rest.issues.createComment({
+                  ...context.repo,
+                  issue_number: issue.number,
+                  body: [
+                    '已自动标记为「不规范」，原因：',
+                    ...reasons.map((r) => `- ${r}`),
+                    '',
+                    '请在 1 天内按模板改好（改标题、把内容补全），否则会自动关闭。',
+                  ].join('\n'),
+                });
+              }
               core.info(`#${issue.number} 自动标记不规范：${reasons.join('；')}`);
               return true;
             }
