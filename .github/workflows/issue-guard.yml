@@ -1,0 +1,68 @@
+name: Issue Guard
+
+# 目的：维护者或机器人关掉的 issue，被协作者重新打开时自动再关掉。
+# GitHub 本身没有「禁止某人重开 issue」的权限开关，只能在 reopened 事件上补救。
+
+on:
+  issues:
+    types: [reopened]
+
+permissions:
+  issues: write
+
+jobs:
+  guard:
+    name: 拦截非维护者的重开
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const owner = context.repo.owner;
+            const actor = context.actor;
+            const issue = context.payload.issue;
+            const num = issue.number;
+
+            // 维护者自己重开就放行，避免把自己锁死
+            if (actor.toLowerCase() === owner.toLowerCase()) {
+              core.info(`#${num} 由维护者 ${actor} 重开，放行`);
+              return;
+            }
+
+            // closed_by 在重开后会被清空，所以去时间线里找最近一次 closed 事件的操作者
+            const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+              ...context.repo,
+              issue_number: num,
+              per_page: 100,
+            });
+            const closes = events.filter((e) => e.event === 'closed' && e.actor);
+            if (closes.length === 0) {
+              core.info(`#${num} 找不到关闭记录，放行`);
+              return;
+            }
+            const closer = closes[closes.length - 1].actor.login;
+
+            const protectedClosers = [owner.toLowerCase(), 'github-actions[bot]'];
+            if (!protectedClosers.includes(closer.toLowerCase())) {
+              core.info(`#${num} 上次是被 ${closer} 关的，不在拦截名单里，放行`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              ...context.repo,
+              issue_number: num,
+              body: [
+                `这个 issue 是被维护者或机器人关闭的，不接受重新打开。`,
+                ``,
+                `如果情况有变化，请按模板新开一条 issue 并附上新信息（尤其是日志），在原 issue 上继续讨论会让上下文难以追踪。`,
+              ].join('\n'),
+            });
+
+            await github.rest.issues.update({
+              ...context.repo,
+              issue_number: num,
+              state: 'closed',
+              state_reason: 'not_planned',
+            });
+
+            core.info(`#${num} 已重新关闭（原关闭者 ${closer}）`);
