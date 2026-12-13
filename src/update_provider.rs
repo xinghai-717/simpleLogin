@@ -144,9 +144,24 @@ fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
         .map(|s| clean_note(&s))
         .unwrap_or_default();
 
+    // 可选：写了就按强制更新处理，没写就是不强制
+    let force_update = data
+        .get("force_update")
+        .or_else(|| data.get("force"))
+        .and_then(|v| match v {
+            serde_json::Value::Bool(b) => Some(*b),
+            serde_json::Value::Number(n) => Some(n.as_i64().unwrap_or(0) != 0),
+            serde_json::Value::String(s) => {
+                Some(matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
+            }
+            _ => None,
+        })
+        .unwrap_or(false);
+
     let target = shipup::current_target_triple();
     let manifest = serde_json::json!({
         "version": version,
+        "force_update": force_update,
         "notes": note,
         "packages": {
             // 不管服务端声明什么，都按当前这台机器的 target 落一条记录
@@ -220,5 +235,15 @@ mod tests {
     fn code_非零要报错() {
         let body = r#"{"code":1,"data":{}}"#;
         assert!(manifest_from_json(body).is_err());
+    }
+
+    #[test]
+    fn 强制更新字段可选() {
+        let base = r#"{"code":0,"data":{"version":"1.2.3","sha256":"x","url":"https://e/a.exe"%}}"#;
+        let plain = manifest_from_json(&base.replace("%", "")).expect("应该能解析");
+        assert!(!plain.force_update);
+
+        let forced = manifest_from_json(&base.replace("%", r#","force_update":true"#)).expect("应该能解析");
+        assert!(forced.force_update);
     }
 }
