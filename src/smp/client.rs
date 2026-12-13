@@ -30,6 +30,9 @@ const PORTAL_PATH: &str = "/smp/portal";
 /// 所以整条 URL 可以直接内嵌；`userip` 是网关按本机 IP 算的密串，
 /// 换 IP（重新 DHCP）后这条就失效，此时会退回下面的常量拼表单。
 /// 想换学校/换网段时改这里，或者在 smp.toml 里写 `auth_url` 覆盖，不必重新编译。
+///
+/// 注：真正提交时 `encryptIp` 已经改发明文 IP（见 `prepare_login`），
+/// 这条 URL 里的密串只在回退时用得上。
 pub const DEFAULT_AUTH_URL: &str = "http://192.168.8.206:80/smp/commonauth\
 ?s=33644168a839cb30a41ee6aea0e737c5\
 &mac=ae24884a2f9c0dce7f5d08cacda17d45\
@@ -720,6 +723,8 @@ pub struct LoginPrepared {
     exponent: String,
     mac: String,
     user_ip: String,
+    /// 页面/拦截地址给出的 encryptIp 密串，明文试不通时回退用
+    encrypt_ip_page: String,
     /// 门户是否要求验证码
     pub needs_captcha: bool,
     /// 验证码图片字节
@@ -892,8 +897,8 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         None => return Err(LoginResult::MissingModule),
     };
 
-    // encryptIp 以页面为准；拦截 URL 上的 userip 是混淆串，只能兜底
-    let encrypt_ip = fields
+    // 页面给的 encryptIp 先留着，回退时用；拦截 URL 上的 userip 是混淆串，只能当最后一档
+    let encrypt_ip_page = fields
         .get("encryptIp")
         .cloned()
         .filter(|s| !s.is_empty())
@@ -904,6 +909,10 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
                 .map(|(_, v)| v.to_string())
         })
         .unwrap_or_default();
+
+    // 实测（tools/smp-plain-ip-test.py）：门户接受 encryptIp 直接填明文 IP，
+    // 也就是说那个网关侧的密串不是必须的。明文更好——换 IP、换网段都不会失配，
+    // 也不用再指望登录页能解析出 encryptIp。真正的明文值在拼 body 时按 userIp 取。
 
     // 4) 组装 body：拦截 URL 的 query 打底（保住 s/id/serialno 等）→ 页面字段覆盖 → 计算值最终覆盖
     let mut body: HashMap<String, String> = intercept
@@ -969,7 +978,15 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     fill_if_empty(&mut body, "nasIp", &nas_ip);
     fill_if_empty(&mut body, "exponent", &exponent);
     fill_if_empty(&mut body, "module", &module);
-    fill_if_empty(&mut body, "encryptIp", &encrypt_ip);
+    // 这里必须覆盖而不是补空：页面原本给的是密串，要换成明文 IP。
+    // 取表单里最终的 userIp（页面给了就按页面），保证两个字段指向同一个地址
+    let plain_ip = body.get("userIp").cloned().unwrap_or_default();
+    let encrypt_ip = if plain_ip.is_empty() {
+        encrypt_ip_page.clone()
+    } else {
+        plain_ip
+    };
+    body.insert("encryptIp".to_string(), encrypt_ip);
     fill_if_empty(&mut body, "sccpServerIp", &sccp_server_ip);
     fill_if_empty(&mut body, "sccpTimestamp", &now.to_string());
     fill_if_empty(
@@ -978,6 +995,17 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         &format!("./passwordprotectionservlet?kind=toFindPasswordPage&userIp={user_ip}"),
     );
     body.insert("userId".to_string(), params.username.clone());
+
+    tracing::info!(
+        "encryptIp 用的是{}：userIp={} 页面密串={}字",
+        if body.get("encryptIp") == Some(&encrypt_ip_page) {
+            "页面密串"
+        } else {
+            "明文 IP"
+        },
+        body.get("userIp").cloned().unwrap_or_default(),
+        encrypt_ip_page.chars().count()
+    );
 
     // 5) 验证码：门户要求时先拉一张图，交给用户识别
     let needs_captcha = page_needs_captcha(&page_text);
@@ -1020,6 +1048,7 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         exponent,
         mac,
         user_ip,
+        encrypt_ip_page,
         needs_captcha,
         captcha_image,
         captcha_url,
@@ -1213,7 +1242,22 @@ pub fn submit_login(
     secret_format: SecretFormat,
     validcode: Option<&str>,
 ) -> LoginResult {
+    submit_login_with_encrypt_ip(client, prepared, password, secret_format, validcode, None)
+}
+
+/// 同上，但可以临时换掉 `encryptIp`（明文试不通时回退成页面给的密串）
+fn submit_login_with_encrypt_ip(
+    client: &Client,
+    prepared: &LoginPrepared,
+    password: &str,
+    secret_format: SecretFormat,
+    validcode: Option<&str>,
+    encrypt_ip: Option<&str>,
+) -> LoginResult {
     let mut body = prepared.body.clone();
+    if let Some(ip) = encrypt_ip {
+        body.insert("encryptIp".to_string(), ip.to_string());
+    }
 
     // 加密密码
     let secret = build_secret(password, secret_format, &prepared.mac, &prepared.user_ip);
@@ -1349,7 +1393,35 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         };
     }
 
-    submit_login(client, &prepared, &params.password, params.secret_format, None)
+    let first = submit_login(client, &prepared, &params.password, params.secret_format, None);
+
+    // 明文 encryptIp 是实测能过的，但别的网段/别的门户版本未必认。
+    // 撞到门户异常页就换成页面给的密串再试一次，省得整体登录直接失败。
+    if let LoginResult::Failed { visible, .. } = &first {
+        let rejected = portal_rejected_params(visible);
+        let has_fallback = !prepared.encrypt_ip_page.is_empty()
+            && prepared.encrypt_ip_page != prepared.user_ip;
+        if rejected && has_fallback {
+            tracing::warn!("明文 encryptIp 被门户拒绝（{visible}），改用页面密串重试一次");
+            return submit_login_with_encrypt_ip(
+                client,
+                &prepared,
+                &params.password,
+                params.secret_format,
+                None,
+                Some(&prepared.encrypt_ip_page),
+            );
+        }
+    }
+
+    first
+}
+
+/// 门户把参数当成不合法时的典型回复，用来决定要不要回退 encryptIp
+fn portal_rejected_params(visible: &str) -> bool {
+    ["访问出错", "系统提示", "会话已过期", "非法", "请求参数"]
+        .iter()
+        .any(|k| visible.contains(k))
 }
 
 /// 登出结果。
