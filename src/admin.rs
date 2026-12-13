@@ -358,9 +358,16 @@ impl AdminState {
 
     pub fn open_change(&mut self, username: Option<&str>) {
         self.change.clear();
+        // 授权文件登录时 active_user 是「授权:张三」这种虚身份，
+        // 这里回落到真正的管理员账号，免得用户还得自己敲名字
+        let fallback = self
+            .active_user
+            .clone()
+            .filter(|u| !u.starts_with("授权:"))
+            .or_else(|| self.accounts.first().map(|a| a.username.clone()));
         if let Some(name) = username {
             self.change.username = name.to_string();
-        } else if let Some(name) = self.active_user.clone() {
+        } else if let Some(name) = fallback {
             self.change.username = name;
         }
         self.change.error = None;
@@ -447,8 +454,14 @@ impl AdminState {
             self.change.error = Some("没有这个管理员账户".into());
             return;
         }
-        // 已经登录的管理员改自己时，不再要求旧密码
-        let trusted = self.authenticated() && self.active_user.as_deref() == Some(name.as_str());
+        // 已经登录的管理员改自己、或者本来就是用授权文件（L3/L2）进来的，不再要求旧密码
+        let license_session = self.permanent
+            || self
+                .active_user
+                .as_deref()
+                .is_some_and(|u| u.starts_with("授权:"));
+        let trusted = self.authenticated()
+            && (self.active_user.as_deref() == Some(name.as_str()) || license_session);
         if !trusted {
             match load_password(&name) {
                 Ok(Some(saved)) if saved == old => {}
