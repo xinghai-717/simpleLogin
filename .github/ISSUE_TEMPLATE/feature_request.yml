@@ -1,8 +1,15 @@
 name: 功能建议
 description: 想加点什么、改点什么，用这个模板
-title: "[Feature] "
+title: "[请修改此处为issue标题，否则你的issue将可能被自动关闭]"
 labels: ["enhancement"]
 body:
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我搜过现有 issue 和讨论，没有重复
+        - label: 我没认真填写就提交了 issue，同意此 issue 被直接关闭
   - type: markdown
     attributes:
       value: |
@@ -52,11 +59,3 @@ body:
     attributes:
       label: 补充信息
       description: 截图、参考软件、相关链接都放这里
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: 提交前确认
-      options:
-        - label: 我搜过现有 issue 和讨论，没有重复
-          required: true
