@@ -13,7 +13,7 @@ use crate::widgets::{ToastLevel, ToastManager};
 const FORM_W: f32 = 340.0;
 const ROW_H: f32 = 24.0;
 /// 「小眼睛」按钮宽度：只留一个窄条，别把密码框挤短
-const EYE_W: f32 = 26.0;
+pub(crate) const EYE_W: f32 = 26.0;
 
 /// 整窗覆盖的三个界面
 pub fn show_full(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
@@ -445,7 +445,7 @@ fn password_field(
 }
 
 /// 手画的小眼睛按钮：不依赖字体里有没有 emoji，形状始终一致
-fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
+pub(crate) fn eye_button(ui: &mut egui::Ui, open: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(EYE_W, ROW_H), egui::Sense::click());
     let visuals = ui.style().interact(&resp);
     let painter = ui.painter();

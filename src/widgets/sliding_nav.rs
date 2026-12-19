@@ -1,22 +1,44 @@
 use eframe::egui;
 
 /// 纵向滑动高亮导航。每个选项竖直排列，高亮块沿 Y 轴滑动。
+///
+/// `disabled` 里的选项会显示成灰色、点了不切页，只把这次点击返回给调用方，
+/// 由调用方决定提示什么（比如环境异常时「账号」板块不可用）。
 pub fn sliding_nav<T>(
     ui: &mut egui::Ui,
     id_salt: &str,
     current: &mut T,
     options: &[(T, &str)],
+    disabled: &[T],
     item_width: f32,
     item_height: f32,
     item_spacing: f32,
-) where
+) -> Option<T>
+where
     T: PartialEq + Copy,
 {
     let mut rects: Vec<(T, egui::Rect)> = Vec::with_capacity(options.len());
     let mut clicked_idx = None; // 记录是否发生了点击
+    let mut blocked = None; // 点在灰色选项上
 
     // 1) 渲染选项
     for (idx, &(value, label)) in options.iter().enumerate() {
+        if disabled.contains(&value) {
+            let response = ui.add_sized(
+                [item_width, item_height],
+                egui::Label::new(
+                    egui::RichText::new(label).color(ui.visuals().weak_text_color()),
+                )
+                .sense(egui::Sense::click()),
+            );
+            rects.push((value, response.rect));
+            if response.clicked() {
+                blocked = Some(value);
+            }
+            ui.add_space(item_spacing);
+            continue;
+        }
+
         let is_selected = *current == value;
         let response = ui.add_sized(
             [item_width, item_height],
@@ -33,7 +55,7 @@ pub fn sliding_nav<T>(
 
     // 2) 找到当前选中项的 Rect
     let Some((_, target_rect)) = rects.iter().find(|(v, _)| *v == *current) else {
-        return;
+        return blocked;
     };
 
     let anim_id = ui.id().with(id_salt);
@@ -72,4 +94,6 @@ pub fn sliding_nav<T>(
         4.0,
         egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
     );
+
+    blocked
 }

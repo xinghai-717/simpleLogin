@@ -94,7 +94,18 @@ pub struct MyApp {
     single_instance: Instance,
     /// 管理员账户：登录、注册、超时锁定
     admin: AdminState,
+    /// 环境检测：当前网络连不上本校门户就算异常，账号板块不可用、主页只留提示
+    env_abnormal: bool,
+    /// 环境检测是否出过结论（首帧还没结果时不限制，免得闪一下）
+    env_checked: bool,
+    /// 上次环境检测时间（网络换了会重测）
+    last_env_check: Option<Instant>,
+    /// 后台线程回报环境检测结果
+    env_rx: Option<std::sync::mpsc::Receiver<bool>>,
 }
+
+/// 环境检测的重测间隔：网络切换后最多要等这么久才恢复
+const ENV_CHECK_INTERVAL: Duration = Duration::from_secs(60);
 
 /// 当前 Unix 时间戳（秒）
 fn unix_now() -> u64 {
@@ -241,6 +252,10 @@ impl MyApp {
             auto_restart_countdown: None,
             single_instance,
             admin: AdminState::new(),
+            env_abnormal: false,
+            env_checked: false,
+            last_env_check: None,
+            env_rx: None,
         }
     }
 
@@ -251,6 +266,78 @@ impl MyApp {
         if let Err(e) = save_config(&self.smp_config) {
             tracing::warn!("保存更新检查时间失败: {}", e);
         }
+    }
+
+    /// 环境检测：连得上本校门户就是正常环境
+    ///
+    /// 判定很轻（只建 TCP 连接），丢后台线程跑，不占 UI 帧。
+    /// L3-Owner 在自己的机器上可能根本不在校园网里，直接放行，别把开发者自己锁在外面。
+    fn refresh_env_check(&mut self, ctx: &egui::Context) {
+        // 等结果期间保持低频重绘，别让结论卡在没人刷的帧里
+        if self.env_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+
+        // 1) 收上次的结果（先把通道取出来，免得借用和赋值打架）
+        if let Some(rx) = self.env_rx.take() {
+            match rx.try_recv() {
+                Ok(ok) => {
+                    self.env_checked = true;
+                    let abnormal = !ok;
+                    if abnormal && !self.env_abnormal {
+                        tracing::warn!("环境检测：门户不可达，功能受限");
+                        self.toast_manager.push(
+                            ToastLevel::Warning,
+                            "当前环境异常，主要功能已锁定",
+                        );
+                    }
+                    self.env_abnormal = abnormal;
+
+                    // 限制一生效就别把用户留在账号页，否则表单还在眼前晃
+                    let static_ok = self.smp_config.auth_url.is_some();
+                    if abnormal && !static_ok && !self.settings.is_l3()
+                        && self.current_page == Page::Account
+                    {
+                        self.current_page = Page::Home;
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    // 还没有结果，放回去下一帧再看
+                    self.env_rx = Some(rx);
+                }
+            }
+        }
+
+        if !self.env_restricted() {
+            // L3 授权当次可能刚导入，先把残留的异常状态清掉
+            self.env_abnormal = false;
+        }
+
+        // 2) 到点了就重测一次
+        let due = match self.last_env_check {
+            None => true,
+            Some(t) => t.elapsed() >= ENV_CHECK_INTERVAL,
+        };
+        if !due || self.env_rx.is_some() || self.settings.is_l3() {
+            return;
+        }
+
+        self.last_env_check = Some(Instant::now());
+        let portal = self.smp_config.portal_origin.clone();
+        let static_url = self.smp_config.auth_url.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.env_rx = Some(rx);
+        std::thread::spawn(move || {
+            let ok = crate::env_check::check(portal.as_deref(), static_url.as_deref());
+            let _ = tx.send(ok);
+        });
+        ctx.request_repaint_after(Duration::from_millis(300));
+    }
+
+    /// 是否按「环境异常」限制功能。拿到结论之前一律按正常处理。
+    fn env_restricted(&self) -> bool {
+        self.env_abnormal && self.env_checked && !self.settings.is_l3()
     }
 
     fn refresh_memory_if_needed(&mut self) {
@@ -365,6 +452,7 @@ impl eframe::App for MyApp {
 
         self.refresh_memory_if_needed();
         self.refresh_network_status_async(ctx);
+        self.refresh_env_check(ctx);
 
         // 管理员账户：有人动鼠标键盘就算“在用”，闲置到点自动锁回去
         if self.admin.authenticated() {
@@ -633,6 +721,10 @@ impl eframe::App for MyApp {
             self.admin.close_overlay();
         }
 
+        // 环境异常时功能降级；但填了静态认证链接就等于留了正规入口，
+        // 这时候认证相关的东西照常能用（issue 要求：能正常用静态链接认证）。
+        let env_restricted = self.env_restricted() && self.smp_config.auth_url.is_none();
+
         egui::Panel::left("nav_panel")
             .resizable(false)
             .default_size(140.0)
@@ -642,15 +734,28 @@ impl eframe::App for MyApp {
                 ui.heading("简单登录");
                 ui.separator();
 
-                sliding_nav(
+                // 环境异常时「账号」板块灰掉：点了不切页，只说明原因
+                let restricted_pages = [Page::Account];
+                let disabled: &[Page] = if env_restricted {
+                    &restricted_pages
+                } else {
+                    &[]
+                };
+                if sliding_nav(
                     ui,
                     "main_nav",
                     &mut self.current_page,
                     Page::ALL,
+                    disabled,
                     120.0,
                     28.0,
                     4.0,
-                );
+                )
+                .is_some()
+                {
+                    self.toast_manager
+                        .push(ToastLevel::Warning, "当前环境异常，账号板块不可用");
+                }
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -667,9 +772,16 @@ impl eframe::App for MyApp {
                     &mut self.smp_config,
                     &self.account.username,
                     &self.account.password,
-                    self.auto_login_manager.state
+                    self.auto_login_manager.state,
+                    env_restricted,
                 ),
-                Page::Account => self.account.ui(ui, &mut self.toast_manager, &mut self.smp_config, &self.home.status),
+                Page::Account => self.account.ui(
+                    ui,
+                    &mut self.toast_manager,
+                    &mut self.smp_config,
+                    &self.home.status,
+                    self.admin.has_accounts(),
+                ),
                 Page::Settings => self.settings
                     .ui(ui,
                         &mut self.app_theme,
@@ -677,6 +789,7 @@ impl eframe::App for MyApp {
                         &mut self.toast_manager,
                         &mut self.smp_config,
                         &mut self.admin,
+                        env_restricted,
                     ),
                 Page::Logs => self.log.ui(ui, &self.log_buffer),
                 Page::About => self.about.ui(ui, &mut self.toast_manager, &mut self.update_manager),

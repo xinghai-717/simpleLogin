@@ -102,8 +102,31 @@ impl HomePage {
         smp_config: &mut SmpConfig,
         username: &str,
         password: &str,
-        auto_login_state: AutoLoginState
+        auto_login_state: AutoLoginState,
+        env_restricted: bool,
     ) {
+        // 环境异常：主页只留一句说明，别让用户在一个根本用不了的环境里瞎点
+        if env_restricted {
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space((ui.available_height() * 0.3).max(20.0));
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("当前环境异常，主要功能无法使用")
+                            .size(18.0)
+                            .color(ui.visuals().warn_fg_color),
+                    )
+                    .selectable(false),
+                );
+                ui.add_space(10.0);
+                ui.add(
+                    egui::Label::new("本软件专为本校打造，如果您需要使用本软件，则需要特殊定制。")
+                        .selectable(false),
+                );
+            });
+            return;
+        }
+
         ui.add_space(6.0);
         let status_str = match &self.status {
             Some(AuthStatus::Online) => "在线",

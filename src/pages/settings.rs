@@ -59,12 +59,21 @@ impl SettingsPage {
         toast_manager: &mut ToastManager,
         smp_config: &mut SmpConfig,
         admin: &mut AdminState,
+        env_restricted: bool,
     ) {
         // 高级展开后一屏放不下，整页可以滚
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                self.content(ui, app_theme, memory, toast_manager, smp_config, admin);
+                self.content(
+                    ui,
+                    app_theme,
+                    memory,
+                    toast_manager,
+                    smp_config,
+                    admin,
+                    env_restricted,
+                );
             });
     }
 
@@ -76,6 +85,7 @@ impl SettingsPage {
         toast_manager: &mut ToastManager,
         smp_config: &mut SmpConfig,
         admin: &mut AdminState,
+        env_restricted: bool,
     ) {
         let mb = memory
             .map(|b| format!("{:.1} MB", b as f64 / 1024.0 /1024.0))
@@ -147,52 +157,67 @@ impl SettingsPage {
             });
         });
 
-        if ui.checkbox(&mut self.auto_login_enabled, "状态守护").changed() {
-            smp_config.auto_login = self.auto_login_enabled;
-            match save_config(smp_config) {
-                Ok(_) => {
-                    toast_manager.push(ToastLevel::Success, if self.auto_login_enabled { "状态守护开启成功" } else { "状态守护关闭成功" })
-                }
-                Err(e) => {
-                    toast_manager.push(ToastLevel::Error,if self.auto_login_enabled { "状态守护开启失败" } else { "状态守护关闭失败" });
-                    self.auto_login_enabled = !self.auto_login_enabled;
-                    error!("守护状态保存失败: {}", e)
-                }
-            }
+        if env_restricted {
+            ui.label(
+                egui::RichText::new("当前环境异常，以下设置暂时锁定")
+                    .small()
+                    .color(ui.visuals().warn_fg_color),
+            );
         }
 
-        self.auth_url_section(ui, smp_config, toast_manager);
-
-        ui.horizontal(|ui| {
-            ui.label("内存监控间隔:");
-
-            // 把毫秒转换为秒
-            let mut mem_secs = smp_config.memory_refresh_interval_ms as f32 / 1000.0;
-
-            let slider = egui::Slider::new(&mut mem_secs, 0.5..=10.0)
-                .step_by(0.5)
-                .suffix(" 秒")
-                .logarithmic(true);
-
-            if ui.add(slider).changed() {
-                smp_config.memory_refresh_interval_ms = (mem_secs * 1000.0) as u64;
-                let _ = save_config(smp_config);
+        // 状态守护依赖真实的网络状态，环境异常时一并锁住；
+        // 静态认证链接是恢复正常模式的后门，必须一直可填。
+        ui.add_enabled_ui(!env_restricted, |ui| {
+            if ui.checkbox(&mut self.auto_login_enabled, "状态守护").changed() {
+                smp_config.auto_login = self.auto_login_enabled;
+                match save_config(smp_config) {
+                    Ok(_) => {
+                        toast_manager.push(ToastLevel::Success, if self.auto_login_enabled { "状态守护开启成功" } else { "状态守护关闭成功" })
+                    }
+                    Err(e) => {
+                        toast_manager.push(ToastLevel::Error,if self.auto_login_enabled { "状态守护开启失败" } else { "状态守护关闭失败" });
+                        self.auto_login_enabled = !self.auto_login_enabled;
+                        error!("守护状态保存失败: {}", e)
+                    }
+                }
             }
         });
 
-        ui.horizontal(|ui| {
-            ui.label("网络检测间隔:");
+        self.auth_url_section(ui, smp_config, toast_manager);
 
-            let mut net_secs = smp_config.network_refresh_interval_ms as f32 / 1000.0;
+        // 两个刷新间隔只影响监控节奏，在异常环境里没有意义，一起锁住
+        ui.add_enabled_ui(!env_restricted, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("内存监控间隔:");
 
-            let slider = egui::Slider::new(&mut net_secs, 1.0..=60.0)
-                .step_by(1.0)
-                .suffix(" 秒");
+                // 把毫秒转换为秒
+                let mut mem_secs = smp_config.memory_refresh_interval_ms as f32 / 1000.0;
 
-            if ui.add(slider).changed() {
-                smp_config.network_refresh_interval_ms = (net_secs * 1000.0) as u64;
-                let _ = save_config(smp_config);
-            }
+                let slider = egui::Slider::new(&mut mem_secs, 0.5..=10.0)
+                    .step_by(0.5)
+                    .suffix(" 秒")
+                    .logarithmic(true);
+
+                if ui.add(slider).changed() {
+                    smp_config.memory_refresh_interval_ms = (mem_secs * 1000.0) as u64;
+                    let _ = save_config(smp_config);
+                }
+            });
+
+            ui.horizontal(|ui| {
+                ui.label("网络检测间隔:");
+
+                let mut net_secs = smp_config.network_refresh_interval_ms as f32 / 1000.0;
+
+                let slider = egui::Slider::new(&mut net_secs, 1.0..=60.0)
+                    .step_by(1.0)
+                    .suffix(" 秒");
+
+                if ui.add(slider).changed() {
+                    smp_config.network_refresh_interval_ms = (net_secs * 1000.0) as u64;
+                    let _ = save_config(smp_config);
+                }
+            });
         });
 
         ui.separator();
@@ -298,7 +323,8 @@ impl SettingsPage {
     }
 
     /// 当前授权是不是 L3-Owner（维护者）
-    fn is_l3(&self) -> bool {
+    /// 当前导入的授权是不是 L3-Owner（环境检测的强制放行要用）
+    pub fn is_l3(&self) -> bool {
         matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner)
     }
 

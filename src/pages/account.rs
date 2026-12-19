@@ -3,6 +3,7 @@ use crate::widgets::{ToastLevel, ToastManager};
 use tracing::error;
 use simple_login::smp::AuthStatus;
 use crate::smp::{SmpConfig, load_password, save_password, delete_password, save_config};
+use crate::pages::admin_overlay::{eye_button, EYE_W};
 
 #[derive(Default)]
 pub struct AccountPage {
@@ -14,6 +15,8 @@ pub struct AccountPage {
     pub singleline_display: String,
     /// 保存名称是否还在跟随账号名（用户手动改过就置 false）
     auto_display: bool,
+    /// 密码框是否显示明文（只有存在管理员账户时才会出现小眼睛）
+    show_password: bool,
 }
 
 impl AccountPage {
@@ -33,7 +36,18 @@ impl AccountPage {
         page
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, toasts: &mut ToastManager, smp_config: &mut SmpConfig, auth_status: &Option<AuthStatus>) {
+    /// `has_admin`：软件里是否已经建过管理员账户。
+    ///
+    /// 密码明文显示属于「本地管理员已经解锁、看着自己机器」的场景；没设过管理员密码
+    /// 就等于谁都能看到，所以这时候干脆不给小眼睛，一律保持打码。
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        toasts: &mut ToastManager,
+        smp_config: &mut SmpConfig,
+        auth_status: &Option<AuthStatus>,
+        has_admin: bool,
+    ) {
         ui.heading("账号");
         ui.separator();
 
@@ -112,13 +126,29 @@ impl AccountPage {
                             ui.end_row();
 
                             ui.label("密码:");
-                            ui.add_sized(
-                                [input_width, 26.0],
-                                egui::TextEdit::singleline(&mut self.singleline_password)
-                                    .password(true)
-                                    .font(egui::TextStyle::Monospace)
-                                    .margin(egui::vec2(8.0, 4.0))
-                            );
+                            if has_admin {
+                                // 有管理员密码兜底，才允许临时看明文
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [input_width - EYE_W - 8.0, 26.0],
+                                        egui::TextEdit::singleline(&mut self.singleline_password)
+                                            .password(!self.show_password)
+                                            .font(egui::TextStyle::Monospace)
+                                            .margin(egui::vec2(8.0, 4.0)),
+                                    );
+                                    if eye_button(ui, self.show_password).clicked() {
+                                        self.show_password = !self.show_password;
+                                    }
+                                });
+                            } else {
+                                ui.add_sized(
+                                    [input_width, 26.0],
+                                    egui::TextEdit::singleline(&mut self.singleline_password)
+                                        .password(true)
+                                        .font(egui::TextStyle::Monospace)
+                                        .margin(egui::vec2(8.0, 4.0))
+                                );
+                            }
                             ui.end_row();
 
                             ui.label("保存名称:");
