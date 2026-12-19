@@ -21,8 +21,12 @@ fn human_bytes(n: u64) -> String {
     }
 }
 
-/// 服务端清单里带的更新公告，显示在进度条下方
-fn show_release_notes(ui: &mut egui::Ui, notes: Option<&str>) {
+/// 服务端清单里带的更新公告，显示在进度条下方（Markdown 直接渲染）
+fn show_release_notes(
+    ui: &mut egui::Ui,
+    notes: Option<&str>,
+    cache: &mut egui_commonmark::CommonMarkCache,
+) {
     let Some(text) = notes.map(str::trim).filter(|s| !s.is_empty()) else {
         return;
     };
@@ -32,11 +36,13 @@ fn show_release_notes(ui: &mut egui::Ui, notes: Option<&str>) {
         ui.set_width(ui.available_width());
         ui.label(egui::RichText::new("更新公告").strong());
         ui.add_space(2.0);
-        ui.label(egui::RichText::new(text).size(12.0));
+        egui_commonmark::CommonMarkViewer::new().show(ui, cache, text);
     });
 }
 
 pub struct AboutPage {
+    /// Markdown 渲染缓存（图片、代码块高亮之类的中间结果）
+    md_cache: egui_commonmark::CommonMarkCache,
     click_count: u32,
     last_click_time: Option<Instant>,
     /// 彩蛋是否已解锁（解锁后直接把文字插进页面里）
@@ -46,6 +52,7 @@ pub struct AboutPage {
 impl Default for AboutPage {
     fn default() -> Self {
         Self {
+            md_cache: egui_commonmark::CommonMarkCache::default(),
             click_count: 0,
             last_click_time: None,
             egg_unlocked: false,
@@ -185,7 +192,7 @@ impl AboutPage {
                     update_manager.request_cancel();
                 }
 
-                show_release_notes(ui, update_manager.release_notes.as_deref());
+                show_release_notes(ui, update_manager.release_notes.as_deref(), &mut self.md_cache);
             }
             UpdateState::Cancelling => {
                 ui.horizontal(|ui| {
@@ -225,7 +232,7 @@ impl AboutPage {
                 ui.add_space(6.0);
                 ui.label(egui::RichText::new("安装期间请不要关闭程序，这一步无法取消。").size(12.0).weak());
 
-                show_release_notes(ui, update_manager.release_notes.as_deref());
+                show_release_notes(ui, update_manager.release_notes.as_deref(), &mut self.md_cache);
             }
             UpdateState::ReadyToRestart => {
                 ui.colored_label(egui::Color32::GREEN, "更新已下载完成！");
@@ -274,7 +281,7 @@ impl AboutPage {
                         .size(12.0)
                         .weak(),
                 );
-                show_release_notes(ui, update_manager.release_notes.as_deref());
+                show_release_notes(ui, update_manager.release_notes.as_deref(), &mut self.md_cache);
                 ui.add_space(6.0);
                 if ui.button("立即更新").clicked() {
                     update_manager.state = UpdateState::Idle;

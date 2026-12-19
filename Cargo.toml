@@ -39,6 +39,8 @@ url = "2.5.8"
 shipup = "0.5.1"
 open = "5.4.5"
 tray-icon = "0.26.1"
+# 更新公告是 Markdown，直接渲染出来，省得用户看一堆 ## 和 **
+egui_commonmark = { version = "0.25", default-features = false, features = ["pulldown_cmark"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg", "bmp", "gif"] }
 auto-launch = "0.6.0"
 fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["wgpu"] }
