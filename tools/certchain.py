@@ -238,7 +238,7 @@ def print_chain(certs: list[dict], banned: dict[str, str] | None = None) -> None
     banned = banned or {}
     for depth, cert in enumerate(reversed(certs)):
         p = cert["payload"]
-        prefix = "" if depth == 0 else "   " * (depth - 1) + "└─ "
+        prefix = "   " * depth if depth == 0 else "   " * (depth - 1) + "└─ "
         mark = ""
         reason = banned.get(b64e(cert["sig"])) or banned.get(p["serial"])
         if reason is not None:
@@ -248,7 +248,7 @@ def print_chain(certs: list[dict], banned: dict[str, str] | None = None) -> None
             f"有效期至 {fmt_time(p.get('exp'))}{mark}"
         )
         print(
-            f"{' ' * len(prefix)}   serial={p['serial']}  "
+            f"{'   ' * (depth + 1)}serial={p['serial']}  "
             f"授权人={p['issuer']}  备注={p.get('note') or '-'}"
         )
 
