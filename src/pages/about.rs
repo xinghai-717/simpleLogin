@@ -60,7 +60,7 @@ pub struct AboutPage {
     egg_unlocked: bool,
     /// 公告独立窗口，None 表示没开
     notes_window: Option<NotesWindow>,
-    /// 点了「查看公告」或「检查更新」，等清单回来再弹窗
+    /// 点了「检查更新」，等清单回来再弹窗
     notes_pending: bool,
 }
 
@@ -243,18 +243,9 @@ impl AboutPage {
 
         match &update_manager.state {
             UpdateState::Idle => {
-                if ui.button("查看公告").clicked() {
-                    if let Some(text) = update_manager.release_notes.clone() {
-                        // 上一轮拿到的公告还在，直接开窗
-                        self.open_notes_window(Some(&text));
-                    } else {
-                        // 只看公告，别顺手把安装包也拉下来
-                        self.notes_pending = true;
-                        update_manager.start_check(false, false);
-                    }
-                }
                 if ui.button("检查更新").clicked() {
-                    // 手动模式：用户主动点的，一定下载，但不自动重启
+                    // 手动模式：用户主动点的，一定下载，但不自动重启；
+                    // 清单回来以后自动弹公告窗口
                     self.notes_pending = true;
                     update_manager.start_check(true, false);
                 }
