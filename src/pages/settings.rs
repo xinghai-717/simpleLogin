@@ -586,11 +586,11 @@ impl SettingsPage {
         ui.horizontal(|ui| {
             if ui
                 .button("导入授权文件…")
-                .on_hover_text("选择 license.key，或直接把文件拖到窗口里")
+                .on_hover_text("选择 .lc 证书链文件，或直接把文件拖到窗口里")
                 .clicked()
             {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("授权文件", &["key", "lic", "txt"])
+                    .add_filter("证书链", &["lc"])
                     .pick_file()
                 {
                     action = Some(AdvancedAction::ImportFile(path));

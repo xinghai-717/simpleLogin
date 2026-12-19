@@ -51,7 +51,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import license_gen as lg  # noqa: E402  Ed25519 实现复用老工具，纯 Python 无依赖
+import ed25519_ref as lg  # noqa: E402  Ed25519 纯 Python 实现，无第三方依赖
 
 # 新根密钥的编号。客户端按这个编号挑内置的根公钥
 KEY_ID = "2026b"

@@ -82,29 +82,40 @@ SHA-256 再替换、重启。
 等级分 `L1-User`（学生）、`L2-Admin`（老师等）、`L3-Owner`（仅维护者），只用来标注这把钥匙交给谁，
 老授权没有等级字段时按 `L3-Owner` 显示。
 
-签发一份授权（不写 `--days` 就是永久，不写 `--level` 就是 `L3-Owner`）：
+签发证书要按层级来：根证书签顶级证书，顶级证书再签 L3 / L2 / L1，L3 还能签 L2，L2 还能签 L1。
+同级和越级签发都会被拒绝。产出是一份多行 `.lc` 文件，一行一张证书，叶证书在前、根证书在最后。
+
+根证书只生成一次，私钥留在自己机器上：
 
 ```
-cargo run --bin license-gen -- --licensee "某某" --level L2 --days 90 --note "联调期临时开放" --out license.key
+py -3.13 tools\certchain.py root --subject "星海" --days 3650 --out keys\root.lc --key keys\root.key --pub-out keys\root.pub
 ```
 
-手头没装 Rust 也可以用 Python 版，纯标准库、不装任何依赖，产出格式一样：
+`keys\root.pub` 要内置进 `src/certchain.rs` 的 `ROOT_KEYS`，换根就得发新版。
+
+往下签发：
 
 ```
-python tools\license_gen.py --licensee "某某" --level L2 --days 90 --note "联调期临时开放" --out license.key
+py -3.13 tools\certchain.py issue --parent keys\root.lc --parent-key keys\root.key --level top --subject "顶级" --days 3650 --key keys\top.key --out keys\top.lc
 
-python tools\license_gen.py --verify license.key   # 校验一份授权
-python tools\license_gen.py --selftest             # 跑 Ed25519 官方测试向量
+py -3.13 tools\certchain.py issue --parent keys\top.lc --parent-key keys\top.key --level l3 --subject "某某" --days 3650 --note "维护者" --key keys\l3.key --out keys\l3.lc
 ```
 
-想要界面版就双击 `tools\授权工具.bat`，或者：
+`l3.lc` 就是可以导入软件的那份授权（3 行：L3、顶级、根）。校验一条链：
 
 ```
-python tools\license_gui.py
+py -3.13 tools\certchain.py verify keys\l3.lc          # 打印各级与有效期
+py -3.13 tools\certchain.py verify keys\l3.lc --ban    # 顺带查云端黑名单
 ```
 
-界面版依赖 PySide6（`pip install PySide6`），签名逻辑和上面两个完全共用，
-签发、校验、复制、存文件都在一个窗口里。
+想要界面版就双击 `tools\证书链工具.bat`，或者：
+
+```
+py -3.13 tools\certchain_gui.py
+```
+
+界面版同样依赖 PySide6（`pip install PySide6`），三个页签分别是生成根证书、签发下级证书、
+查看与校验，逻辑和命令行完全共用。
 
 ## 编译
 

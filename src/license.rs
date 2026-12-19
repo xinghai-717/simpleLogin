@@ -1,25 +1,17 @@
-//! 调试模式授权
+//! 调试模式授权（证书链）
 //!
-//! 授权文件是一行文本，格式 `<base64(JSON 载荷)>.<base64(Ed25519 签名)>`，
-//! 签名覆盖前半段的原始字节，所以验签前不要重新序列化 JSON。
+//! 授权文件是一行一张证书的文本链：叶证书在前、根证书在最后，每行
+//! `<base64(JSON 载荷)>.<base64(Ed25519 签名)>`，签名覆盖载荷原始字节。
 //!
-//! 私钥只放在维护者本机（`keys/license.key`，已被 .gitignore 排除），
-//! 软件里内置的只有公钥，别人改 exe 也造不出能过验签的授权——
-//! 这和发布清单用 shipup 签名的思路一致。
+//! 4.0.0 起老的单张授权（v1）已经废除：只认能一路溯源到内置根公钥
+//! （`src/certchain.rs` 的 `ROOT_KEYS`）的证书链，签发工具是
+//! `tools/certchain.py` 与 `tools/certchain_gui.py`。
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 use crate::certchain::{self, Cert};
-
-/// 内置公钥：key id -> base64(32 字节 Ed25519 公钥)。
-/// 换钥时新增一条即可，老授权继续用老 kid 验签。
-const PUBLIC_KEYS: &[(&str, &str)] = &[("2026a", "L/dUhnWhdUaHkpRPRfpYbFwSPKBYte6gfAeeWGbxsg0=")];
-
-/// 当前签发的 key id
-pub const KEY_ID: &str = "2026a";
 
 /// 载荷里的功能位，目前只有解锁调试模式这一种
 pub const FEATURE_DEBUG: &str = "debug";
@@ -102,27 +94,6 @@ fn default_level() -> String {
 }
 
 impl Claims {
-    pub fn new(
-        level: Level,
-        issuer: &str,
-        licensee: &str,
-        note: &str,
-        days: Option<i64>,
-    ) -> Self {
-        let now = now_unix();
-        Self {
-            v: 1,
-            kid: KEY_ID.to_string(),
-            feature: FEATURE_DEBUG.to_string(),
-            issuer: issuer.to_string(),
-            licensee: licensee.to_string(),
-            level: level.code().to_string(),
-            note: note.to_string(),
-            iat: now,
-            exp: days.map(|d| now + d.max(1) * 86_400),
-        }
-    }
-
     /// 解析后的授权等级，认不出来的一律按最高等级处理（老授权就是这个待遇）
     pub fn level(&self) -> Level {
         Level::parse(&self.level).unwrap_or(Level::L3Owner)
@@ -216,6 +187,11 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn license_path() -> PathBuf {
+    data_dir().join("license.lc")
+}
+
+/// 4.0.0 之前的老格式授权文件，启动时挪到一边留档
+fn legacy_license_path() -> PathBuf {
     data_dir().join("license.key")
 }
 
@@ -226,6 +202,12 @@ fn seen_path() -> PathBuf {
 
 /// 启动时读取并校验授权文件
 pub fn load() -> LicenseState {
+    // 老格式授权已废除，留着只会让人以为还能用，改名留档即可
+    let legacy = legacy_license_path();
+    if legacy.is_file() && !license_path().exists() {
+        let _ = std::fs::rename(&legacy, data_dir().join("license.key.old"));
+    }
+
     let path = license_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return LicenseState::Missing;
@@ -270,9 +252,7 @@ pub fn state_from_text(text: &str) -> LicenseState {
 
 /// 验签并解析授权文本
 ///
-/// 两种格式都认：
-/// - 证书链（v2）：一行一张证书，叶在前、根在后，只要叶证书是 L1/L2/L3
-/// - 老的单张证书（v1）：`<载荷>.<签名>` 自签名
+/// 只认证书链（v2）：一行一张证书，叶在前、根在后，叶证书必须是 L1/L2/L3。
 pub fn verify_text(text: &str) -> Result<License, String> {
     // 记事本另存为 UTF-8 会带 BOM，base64 前面多三个字节就解不出来了
     let trimmed = text.trim_start_matches('\u{feff}').trim();
@@ -289,22 +269,18 @@ pub fn verify_text(text: &str) -> Result<License, String> {
         return Err("授权内容为空".to_string());
     }
 
-    let looks_like_chain =
-        lines.len() > 1 || payload_version(lines[0]).map(|v| v >= 2).unwrap_or(false);
-
-    if looks_like_chain {
-        return verify_chain_text(&lines.join("\n"));
+    if lines.len() == 1 {
+        return Err(if payload_version(lines[0]) == Some(1) {
+            "这是老格式授权，4.0.0 起已废除，请改用 .lc 证书链".to_string()
+        } else {
+            "证书链不完整：.lc 文件应一行一张证书，叶证书在前、根证书在最后".to_string()
+        });
     }
 
-    // 老格式：单张自签名证书，链为空
-    let claims = verify_v1(trimmed)?;
-    Ok(License {
-        chain: Vec::new(),
-        claims,
-    })
+    verify_chain_text(&lines.join("\n"))
 }
 
-/// 只看载荷里的 `v`，用来判断是不是证书链。解析失败返回 None
+/// 只看载荷里的 `v`，用来认出老格式授权（只用于给出准确的报错）
 fn payload_version(line: &str) -> Option<u64> {
     let (payload_b64, _) = line.split_once('.')?;
     let bytes = STANDARD.decode(payload_b64.trim()).ok()?;
@@ -353,60 +329,8 @@ fn claims_from_cert(payload: &certchain::CertPayload) -> Result<Claims, String> 
     })
 }
 
-/// 老格式（v1）单张证书的验签
-fn verify_v1(text: &str) -> Result<Claims, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("授权内容为空".to_string());
-    }
 
-    let (payload_b64, sig_b64) = text
-        .split_once('.')
-        .ok_or_else(|| "授权格式不对，应为 <载荷>.<签名>".to_string())?;
-
-    let payload = STANDARD
-        .decode(payload_b64.trim())
-        .map_err(|_| "授权载荷不是合法的 base64".to_string())?;
-    let sig_bytes = STANDARD
-        .decode(sig_b64.trim())
-        .map_err(|_| "签名不是合法的 base64".to_string())?;
-
-    // 先解析出 kid，才能知道该用哪把公钥
-    let claims: Claims = serde_json::from_slice(&payload)
-        .map_err(|e| format!("授权载荷解析失败: {e}"))?;
-
-    let key_b64 = PUBLIC_KEYS
-        .iter()
-        .find(|(kid, _)| *kid == claims.kid)
-        .map(|(_, k)| *k)
-        .ok_or_else(|| format!("未知的密钥编号 {}", claims.kid))?;
-    let key_bytes = STANDARD
-        .decode(key_b64)
-        .map_err(|_| "内置公钥损坏".to_string())?;
-    let key_array: [u8; 32] = key_bytes
-        .try_into()
-        .map_err(|_| "内置公钥长度不对".to_string())?;
-    let key = VerifyingKey::from_bytes(&key_array).map_err(|e| format!("内置公钥无效: {e}"))?;
-
-    let sig_array: [u8; 64] = sig_bytes
-        .try_into()
-        .map_err(|_| "签名长度不对（应为 64 字节）".to_string())?;
-    let signature = Signature::from_bytes(&sig_array);
-
-    key.verify(&payload, &signature)
-        .map_err(|_| "签名验证失败，授权文件可能被改过".to_string())?;
-
-    if claims.v != 1 {
-        return Err(if claims.v >= 2 {
-            "这是单张的 v2 证书，请导入包含它上级证书的完整证书链".to_string()
-        } else {
-            format!("不支持的授权格式版本 {}", claims.v)
-        });
-    }
-    Ok(claims)
-}
-
-/// 导入授权文本：验签通过才写入 `license.key`
+/// 导入授权文本：验签通过才写入 `license.lc`
 ///
 /// 证书链按原样多行保存，下次启动照样整链校验。
 pub fn import_text(text: &str) -> Result<License, String> {
@@ -440,25 +364,7 @@ pub fn remove() -> std::io::Result<()> {
     }
 }
 
-/// 用私钥签一份授权，供 tools 里的签发程序调用
-pub fn sign(claims: &Claims, seed: &[u8; 32]) -> Result<String, String> {
-    let payload = serde_json::to_vec(claims).map_err(|e| format!("序列化失败: {e}"))?;
-    let key = SigningKey::from_bytes(seed);
-    let signature = key.sign(&payload);
-    Ok(format!(
-        "{}.{}",
-        STANDARD.encode(&payload),
-        STANDARD.encode(signature.to_bytes())
-    ))
-}
 
-/// 解析 base64 的 32 字节私钥种子
-pub fn decode_seed(text: &str) -> Result<[u8; 32], String> {
-    let bytes = STANDARD
-        .decode(text.trim())
-        .map_err(|_| "私钥不是合法的 base64".to_string())?;
-    bytes.try_into().map_err(|_| "私钥长度不对（应为 32 字节）".to_string())
-}
 
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now()
