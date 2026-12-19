@@ -325,6 +325,40 @@ pub struct BanList {
 }
 
 impl BanList {
+    /// 解析云端黑名单：`{"code":2,"data":{"Ban_1":{"Reason":"..","Key":".."}}}`
+    ///
+    /// `Key` 可以填证书签名，也可以填 serial
+    pub fn from_json(text: &str) -> Result<BanList, String> {
+        #[derive(Deserialize)]
+        struct Entry {
+            #[serde(rename = "Reason", default)]
+            reason: String,
+            #[serde(rename = "Key", default)]
+            key: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Body {
+            code: i64,
+            #[serde(default)]
+            data: HashMap<String, Entry>,
+        }
+
+        let body: Body =
+            serde_json::from_str(text).map_err(|e| format!("黑名单格式不对: {e}"))?;
+        if body.code != 2 {
+            return Err(format!("黑名单返回码异常: {}", body.code));
+        }
+
+        let mut entries = HashMap::new();
+        for entry in body.data.into_values() {
+            if !entry.key.trim().is_empty() {
+                entries.insert(entry.key.trim().to_string(), entry.reason);
+            }
+        }
+        Ok(BanList { entries })
+    }
+
     /// 命中返回原因
     pub fn reason_for(&self, cert: &Cert) -> Option<&str> {
         self.entries

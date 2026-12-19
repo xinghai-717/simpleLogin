@@ -1,3 +1,4 @@
+pub mod banlist;
 pub mod build_info;
 pub mod license;
 pub mod certchain;

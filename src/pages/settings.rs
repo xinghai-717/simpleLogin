@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 use eframe::egui;
 use tracing::error;
+use simple_login::banlist::{self, BanCheck};
 use simple_login::license::{self, Level, LicenseState};
 use simple_login::mode;
 use simple_login::smp::{save_config, SmpConfig};
@@ -35,6 +36,12 @@ pub struct SettingsPage {
     auth_url_text: String,
     /// 自动更新开关（要 L3 授权才能改）
     auto_update: bool,
+    /// 授权信息里「证书链」是否展开，默认收起
+    chain_open: bool,
+    /// 黑名单没校验成功时的说明
+    ban_note: Option<String>,
+    /// 黑名单快照（启动与导入后刷新，渲染时不读盘）
+    ban: Option<simple_login::certchain::BanList>,
 }
 
 impl SettingsPage {
@@ -49,6 +56,9 @@ impl SettingsPage {
             advanced_open: false,
             auth_url_text: config.auth_url.clone().unwrap_or_default(),
             auto_update: config.auto_update,
+            chain_open: false,
+            ban_note: None,
+            ban: simple_login::banlist::cached_any(),
         }
     }
     pub fn ui(
@@ -538,6 +548,8 @@ impl SettingsPage {
                         ui.label(text);
                         ui.end_row();
                     });
+
+                chain_section(ui, &claims.chain, &mut self.chain_open, self.ban.as_ref());
             }
             LicenseState::Expired(claims) => {
                 let exp = claims.exp.map(license::format_time).unwrap_or_default();
@@ -556,6 +568,9 @@ impl SettingsPage {
 
         if let Some(err) = &self.import_error {
             ui.colored_label(egui::Color32::from_rgb(231, 76, 60), err);
+        }
+        if let Some(note) = &self.ban_note {
+            ui.label(egui::RichText::new(note).small().weak());
         }
 
         // 说清楚这份授权是哪来的，免得和登录页选授权文件混为一谈
@@ -676,9 +691,43 @@ impl SettingsPage {
         smp_config: &mut SmpConfig,
         toast_manager: &mut ToastManager,
     ) {
+        // 先验签并查云端黑名单：被拉黑的证书直接拒绝，不留任何痕迹
+        match license::verify_text(text) {
+            Ok(license) => match banlist::check_chain(&license.chain) {
+                BanCheck::Clean => self.ban_note = None,
+                BanCheck::Banned {
+                    subject,
+                    reason,
+                    by_parent,
+                } => {
+                    let head = if by_parent {
+                        "此证书的上级证书已被软件管理员拉黑,如您有疑问请联系软件管理员."
+                    } else {
+                        "您的证书已被软件管理员拉黑,如您有疑问请联系软件管理员."
+                    };
+                    let msg = format!("{head}（{subject}：{reason}）");
+                    self.import_error = Some(msg.clone());
+                    toast_manager.push(ToastLevel::Error, msg);
+                    return;
+                }
+                BanCheck::Stale(msg) => {
+                    self.import_error = Some(msg.clone());
+                    toast_manager.push(ToastLevel::Error, msg);
+                    return;
+                }
+                BanCheck::NeverFetched(msg) => self.ban_note = Some(msg),
+            },
+            Err(e) => {
+                self.import_error = Some(e.clone());
+                toast_manager.push(ToastLevel::Error, format!("导入失败: {e}"));
+                return;
+            }
+        }
+
         match license::import_text(text) {
             Ok(claims) => {
                 self.license = license::state_from_text(text);
+                self.ban = banlist::cached_any();
                 self.paste_text.clear();
                 self.import_error = None;
                 mode::set_licensed(true);
@@ -727,4 +776,76 @@ fn theme_label(t: AppTheme) -> &'static str {
         AppTheme::Light => "亮色",
         AppTheme::Dark => "暗色",
     }
+}
+/// 「证书链」折叠：根在上、逐级缩进，被拉黑的证书暗红加删除线
+fn chain_section(
+    ui: &mut egui::Ui,
+    chain: &[simple_login::certchain::Cert],
+    open: &mut bool,
+    ban: Option<&simple_login::certchain::BanList>,
+) {
+    if chain.is_empty() {
+        return;
+    }
+
+    let accent = egui::Color32::from_rgb(52, 152, 219);
+    let arrow_text = if *open { "▾" } else { "▸" };
+    let clicked = ui
+        .horizontal(|ui| {
+            let arrow = ui.add(
+                egui::Label::new(egui::RichText::new(arrow_text).color(accent))
+                    .sense(egui::Sense::click()),
+            );
+            let title = ui.add(egui::Label::new("证书链").sense(egui::Sense::click()));
+            arrow.union(title)
+        })
+        .inner
+        .clicked();
+    if clicked {
+        *open = !*open;
+    }
+    if !*open {
+        return;
+    }
+
+    let banned_color = egui::Color32::from_rgb(170, 40, 40);
+    ui.indent("cert_chain_tree", |ui| {
+        // 链是叶在前根在后，展示要从根开始
+        for (idx, cert) in chain.iter().rev().enumerate() {
+            let prefix = if idx == 0 {
+                String::new()
+            } else {
+                format!("{}└─ ", "   ".repeat(idx - 1))
+            };
+            let name = format!("{}{}", prefix, cert.payload.subject);
+
+            match ban.and_then(|list| list.reason_for(cert)) {
+                Some(reason) => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            egui::RichText::new(name)
+                                .color(banned_color)
+                                .strikethrough(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("(已拉黑)原因:{reason}"))
+                                .small()
+                                .color(banned_color),
+                        );
+                    });
+                }
+                None => {
+                    let expire = cert
+                        .payload
+                        .exp
+                        .map(license::format_time)
+                        .unwrap_or_else(|| "永久".to_string());
+                    ui.label(name).on_hover_text(format!(
+                        "{} ｜ {} 到期",
+                        cert.payload.level, expire
+                    ));
+                }
+            }
+        }
+    });
 }
