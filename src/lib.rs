@@ -1,3 +1,4 @@
 pub mod license;
+pub mod certchain;
 pub mod mode;
 pub mod smp;
