@@ -274,7 +274,8 @@ pub fn state_from_text(text: &str) -> LicenseState {
 /// - 证书链（v2）：一行一张证书，叶在前、根在后，只要叶证书是 L1/L2/L3
 /// - 老的单张证书（v1）：`<载荷>.<签名>` 自签名
 pub fn verify_text(text: &str) -> Result<License, String> {
-    let trimmed = text.trim();
+    // 记事本另存为 UTF-8 会带 BOM，base64 前面多三个字节就解不出来了
+    let trimmed = text.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("授权内容为空".to_string());
     }

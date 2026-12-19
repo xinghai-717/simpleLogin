@@ -596,19 +596,16 @@ impl SettingsPage {
             }
         });
 
-        // 粘贴导入：授权就是一行文本，从聊天窗口里复制过来最省事
-        ui.horizontal(|ui| {
-            let width = (ui.available_width() - 60.0).max(120.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.paste_text)
-                    .hint_text("或把授权内容粘贴到这里")
-                    .desired_width(width),
-            );
-            let submitted = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if (submitted || ui.button("导入").clicked()) && !self.paste_text.trim().is_empty() {
-                action = Some(AdvancedAction::ImportText(self.paste_text.clone()));
-            }
-        });
+        // 粘贴导入：证书链是多行，这里必须用多行框，否则换行会被吞掉
+        ui.add(
+            egui::TextEdit::multiline(&mut self.paste_text)
+                .hint_text("或把授权内容粘贴到这里（证书链有多行，整段贴进来）")
+                .desired_rows(3)
+                .desired_width(ui.available_width()),
+        );
+        if ui.button("导入").clicked() && !self.paste_text.trim().is_empty() {
+            action = Some(AdvancedAction::ImportText(self.paste_text.clone()));
+        }
 
         // 直接把文件拖进窗口也能导入
         if let Some(path) = ui
