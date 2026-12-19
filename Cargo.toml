@@ -42,3 +42,8 @@ tray-icon = "0.26.1"
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg", "bmp", "gif"] }
 auto-launch = "0.6.0"
 fastframe-graphics = { git = "https://github.com/crmne/fastframe", tag = "v0.17.1", features = ["wgpu"] }
+
+# tray-icon 在 Linux 走 libappindicator，托盘菜单底层是 GTK 对象，
+# 必须先 gtk::init 才能构造，所以这里直接依赖 gtk 只为了在创建托盘前初始化它
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"

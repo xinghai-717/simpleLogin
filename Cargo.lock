@@ -4708,6 +4708,7 @@ dependencies = [
  "eframe",
  "encoding_rs",
  "fastframe-graphics",
+ "gtk",
  "html-escape",
  "image",
  "keyring",

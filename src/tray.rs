@@ -4,6 +4,17 @@ use tray_icon::{
     TrayIcon, TrayIconBuilder,
 };
 
+/// Linux 上 tray-icon 的菜单是 GTK 对象（libappindicator 后端），
+/// 没有 gtk::init 就直接 `Menu::new()` 会 panic：GTK has not been initialized。
+/// 已经初始化过会返回 Err，忽略即可。
+#[cfg(target_os = "linux")]
+fn ensure_gtk_ready() {
+    let _ = gtk::init();
+}
+
+#[cfg(not(target_os = "linux"))]
+fn ensure_gtk_ready() {}
+
 pub struct TrayApp {
     pub tray_icon: TrayIcon,
     pub quit_item: MenuItem,
@@ -13,6 +24,7 @@ pub struct TrayApp {
 
 impl TrayApp {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        ensure_gtk_ready();
         let icon_bytes = include_bytes!("../assets/app.ico");
         let img = image::load_from_memory(icon_bytes)?;
         let (width, height) = img.dimensions();
