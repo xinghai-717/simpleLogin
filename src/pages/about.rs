@@ -292,7 +292,14 @@ impl AboutPage {
                 });
 
                 ui.add_space(6.0);
-                if ui.button("取消下载").clicked() {
+                if update_manager.force_update {
+                    // 清单里写了 force_update，这一轮不给取消
+                    ui.label(
+                        egui::RichText::new("服务端标记为强制更新，本次无法取消。")
+                            .size(12.0)
+                            .weak(),
+                    );
+                } else if ui.button("取消下载").clicked() {
                     update_manager.request_cancel();
                 }
 

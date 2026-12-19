@@ -125,6 +125,14 @@ pub fn run_update_worker(
 
     match updater.check() {
         Ok(Some(update)) => {
+            // 服务端要求强制更新时，取消请求一律不作数
+            let mandatory = update.is_mandatory();
+            let _ = tx.send(UpdateMessage::Mandatory(mandatory));
+            if mandatory {
+                cancel_flag.store(false, Ordering::Relaxed);
+                tracing::info!("清单要求强制更新 {}，忽略取消请求", update.version());
+            }
+
             // 检查阶段就被取消的话，别再开始下载
             if cancel_flag.load(Ordering::Relaxed) {
                 tracing::info!("检查更新期间收到取消指令，跳过下载");
@@ -156,8 +164,10 @@ pub fn run_update_worker(
 
             // 使用带进度回调的安装
             let tx_clone = tx.clone();
+            // 强制更新连下载阶段都不给取消标记，传 None 就直接下到底
+            let cancel_for_download = if mandatory { None } else { Some(cancel_flag.clone()) };
             let result = update.download_and_install_with_cancellation(
-                Some(cancel_flag.clone()),
+                cancel_for_download,
                 move |event| match event {
                     UpdateEvent::DownloadStarted { total_bytes } => {
                         let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading {

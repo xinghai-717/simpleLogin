@@ -15,6 +15,7 @@ debug 构建的更新地址写死在本机：
     python tools/local-update-server.py --version 9.9.9 --size 3      # 假包 3 MB
     python tools/local-update-server.py --chunk 32 --delay 0.05       # 32 KB 一块，间隔 50 ms
     python tools/local-update-server.py --delay 0                     # 全速下发
+    python tools/local-update-server.py --force                       # 清单标强制更新，界面不给取消
     python tools/local-update-server.py --builtin                     # 用内置示例公告
 
 只依赖标准库，Windows / macOS / Linux 都能直接跑。
@@ -95,6 +96,8 @@ class Handler(BaseHTTPRequestHandler):
     # 分块下发：每块字节数 + 块间停顿（秒），0 就是全速
     chunk_size = 64 * 1024
     chunk_delay = 0.02
+    # force_update=true 时客户端不给取消按钮
+    force = False
 
     server_version = "SimpleLoginLocalUpdate/1.0"
 
@@ -129,7 +132,7 @@ class Handler(BaseHTTPRequestHandler):
                 "sha256": self.sha256,
                 "url": f"http://{host}/fake.bin",
                 "release_note": self.note,
-                "force_update": False,
+                "force_update": self.force,
             },
         }
 
@@ -166,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
         self.log(f"假包发送完成，共 {size} 字节")
 
     def send_html(self):
+        # f-string 里塞带引号的表达式对旧版本 Python 不友好，先拼好
+        force_badge = ('，<b style="color:#c0392b">强制更新</b>' if self.force else "")
         html = f"""<!doctype html>
 <meta charset="utf-8">
 <title>SimpleLogin 本地更新服务器</title>
@@ -175,7 +180,7 @@ class Handler(BaseHTTPRequestHandler):
  table {{ border-collapse: collapse; }} td, th {{ border: 1px solid #ddd; padding: 4px 8px; }}
 </style>
 <h2>SimpleLogin 本地更新服务器</h2>
-<p>当前对外声明版本 <b>v{self.version}</b>，假包 {len(self.payload) // 1024} KB，每块 {self.chunk_size // 1024} KB、间隔 {self.chunk_delay:g} 秒。</p>
+<p>当前对外声明版本 <b>v{self.version}</b>{force_badge}，假包 {len(self.payload) // 1024} KB，每块 {self.chunk_size // 1024} KB、间隔 {self.chunk_delay:g} 秒。</p>
 <table>
 <tr><th>端点</th><th>说明</th></tr>
 <tr><td><code>/simple_login</code></td><td>debug 构建的主清单（PCL 风格 JSON）</td></tr>
@@ -223,6 +228,7 @@ def main():
         default=0.02,
         help="块间停顿（秒），默认 0.02；给 0 就是全速下发",
     )
+    parser.add_argument("--force", action="store_true", help="清单里标 force_update，客户端这次不给取消")
     args = parser.parse_args()
 
     if args.builtin:
@@ -247,6 +253,7 @@ def main():
     Handler.sha256 = hashlib.sha256(payload).hexdigest()
     Handler.chunk_size = max(1, args.chunk) * 1024
     Handler.chunk_delay = max(0.0, args.delay)
+    Handler.force = args.force
 
     addr = ("0.0.0.0", args.port)
     server = ThreadingHTTPServer(addr, Handler)
@@ -256,6 +263,8 @@ def main():
         f"分块下发：每块 {Handler.chunk_size // 1024} KB，间隔 {Handler.chunk_delay:g} 秒"
         + ("（全速）" if Handler.chunk_delay == 0 else "")
     )
+    if Handler.force:
+        print("本次为强制更新：客户端不会显示取消按钮")
     print("按 Ctrl+C 结束")
     try:
         server.serve_forever()

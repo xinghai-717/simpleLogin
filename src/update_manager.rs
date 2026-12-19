@@ -82,6 +82,8 @@ pub enum UpdateMessage {
     State(UpdateState),
     /// 服务端清单里带的更新公告
     Notes(Option<String>),
+    /// 服务端清单标记了强制更新，这一轮不给用户取消
+    Mandatory(bool),
     ReadyToRestart(Update),
 }
 
@@ -93,6 +95,8 @@ pub struct UpdateManager {
     pub is_auto_restart: bool,
     /// 服务端下发的更新公告，界面显示在进度条下方
     pub release_notes: Option<String>,
+    /// 清单里的 force_update，为真时下载阶段不提供取消
+    pub force_update: bool,
     /// 发出取消的时间，用来判断下载线程是不是卡住不回
     cancel_requested_at: Option<Instant>,
 }
@@ -106,12 +110,18 @@ impl UpdateManager {
             pending_update: None,
             is_auto_restart: false,
             release_notes: None,
+            force_update: false,
             cancel_requested_at: None,
         }
     }
 
-    /// 用户点了取消：立刻给出反馈，剩下的交给下载线程收尾
+    /// 用户点了取消：立刻给出反馈，剩下的交给下载线程收尾。
+    /// 强制更新时直接不理会，按钮那边也不会显示。
     pub fn request_cancel(&mut self) {
+        if self.force_update {
+            tracing::info!("服务端要求强制更新，忽略取消请求");
+            return;
+        }
         if !matches!(self.state, UpdateState::Downloading { .. } | UpdateState::Checking) {
             return;
         }
@@ -143,8 +153,9 @@ impl UpdateManager {
 
         self.is_auto_restart = auto_restart;
         self.state = UpdateState::Checking;
-        // 上一轮的公告留着会串台
+        // 上一轮的公告留着会串台，强制标记同理
         self.release_notes = None;
+        self.force_update = false;
         // 上一次取消的线程还活着时不要清标志，否则它会把刚收到的取消又忘掉
         if !crate::updater::is_worker_busy() {
             self.cancel_flag.store(false, Ordering::Relaxed);
@@ -191,6 +202,21 @@ impl UpdateManager {
                     }
                     UpdateMessage::Notes(notes) => {
                         self.release_notes = notes.filter(|n| !n.trim().is_empty());
+                    }
+                    UpdateMessage::Mandatory(forced) => {
+                        self.force_update = forced;
+                        if forced {
+                            // 已经点了取消也不作数了：强制更新得走完
+                            if matches!(self.state, UpdateState::Cancelling) {
+                                self.state = UpdateState::Downloading {
+                                    progress: 0.0,
+                                    downloaded: 0,
+                                    total: None,
+                                    speed: None,
+                                };
+                            }
+                            self.cancel_requested_at = None;
+                        }
                     }
                     UpdateMessage::ReadyToRestart(update) => {
                         self.state = UpdateState::ReadyToRestart;
