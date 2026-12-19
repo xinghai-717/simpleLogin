@@ -613,19 +613,10 @@ impl SettingsPage {
             ui.label(egui::RichText::new(note).small().weak());
         }
 
-        // 说清楚这份授权是哪来的，免得和登录页选授权文件混为一谈
-        if self.license.is_licensed() {
-            ui.label(
-                egui::RichText::new("这份授权由「导入授权文件」写入，重启后仍在；登录页使用的授权文件不落盘")
-                    .small()
-                    .weak(),
-            );
-        }
-
         // --- 导入 / 移除 ---
         ui.horizontal(|ui| {
             if ui
-                .button("导入授权文件…")
+                .button("导入授权文件")
                 .on_hover_text("选择 .lc 证书链文件，或直接把文件拖到窗口里")
                 .clicked()
             {
@@ -654,7 +645,7 @@ impl SettingsPage {
         // 粘贴导入：证书链是多行，这里必须用多行框，否则换行会被吞掉
         ui.add(
             egui::TextEdit::multiline(&mut self.paste_text)
-                .hint_text("或把授权内容粘贴到这里（证书链有多行，整段贴进来）")
+                .hint_text("或把授权内容粘贴到这里")
                 .desired_rows(3)
                 .desired_width(ui.available_width()),
         );

@@ -253,14 +253,6 @@ impl AccountPage {
                         });
                     });
 
-                    if online && simple_login::mode::is_debug() {
-                        ui.label(
-                            egui::RichText::new("调试模式：在线状态下允许修改账号")
-                                .small()
-                                .color(ui.visuals().warn_fg_color),
-                        );
-                    }
-
                     ui.add_space(6.0);
 
                     // 取消按钮自动撑满动态宽度
