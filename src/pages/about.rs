@@ -27,8 +27,9 @@ fn show_release_notes(ui: &mut egui::Ui, notes: Option<&str>) {
         return;
     };
     ui.add_space(8.0);
+    // 不再钉死成进度条的宽度，公告正文按可用宽度折行
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_max_width(BAR_WIDTH + 40.0);
+        ui.set_width(ui.available_width());
         ui.label(egui::RichText::new("更新公告").strong());
         ui.add_space(2.0);
         ui.label(egui::RichText::new(text).size(12.0));
@@ -70,6 +71,13 @@ impl AboutPage {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
+        // 更新公告是整个 release notes，比一屏长，页面得能滚
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.body(ui, toast_manager, update_manager));
+    }
+
+    fn body(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
         ui.heading("关于");
         ui.separator();
 
