@@ -12,6 +12,8 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+use crate::certchain::{self, Cert};
+
 /// 内置公钥：key id -> base64(32 字节 Ed25519 公钥)。
 /// 换钥时新增一条即可，老授权继续用老 kid 验签。
 const PUBLIC_KEYS: &[(&str, &str)] = &[("2026a", "L/dUhnWhdUaHkpRPRfpYbFwSPKBYte6gfAeeWGbxsg0=")];
@@ -147,15 +149,35 @@ impl Claims {
     }
 }
 
+/// 一份通过校验的授权：整条证书链，外加由叶证书合成的兼容视图
+///
+/// 界面和其他模块仍然按 `Claims` 使用（`Deref` 转过去），
+/// 需要展示证书链时再取 `chain`。
+#[derive(Debug, Clone)]
+pub struct License {
+    /// 叶在前、根在后的证书链。老格式（v1）没有链，这里为空
+    pub chain: Vec<Cert>,
+    /// 叶证书对应的授权信息
+    pub claims: Claims,
+}
+
+impl std::ops::Deref for License {
+    type Target = Claims;
+
+    fn deref(&self) -> &Claims {
+        &self.claims
+    }
+}
+
 /// 授权状态，界面只认这一种表示
 #[derive(Debug, Clone)]
 pub enum LicenseState {
     /// 没导入过
     Missing,
     /// 验签通过且未过期
-    Valid(Claims),
+    Valid(License),
     /// 验签通过但已过期
-    Expired(Claims),
+    Expired(License),
     /// 文件损坏、签名不对、时钟被改
     Invalid(String),
 }
@@ -163,14 +185,22 @@ pub enum LicenseState {
 impl LicenseState {
     pub fn claims(&self) -> Option<&Claims> {
         match self {
-            LicenseState::Valid(c) | LicenseState::Expired(c) => Some(c),
+            LicenseState::Valid(l) | LicenseState::Expired(l) => Some(&l.claims),
+            _ => None,
+        }
+    }
+
+    /// 整条证书链；老格式授权或未导入时为空
+    pub fn chain(&self) -> Option<&[Cert]> {
+        match self {
+            LicenseState::Valid(l) | LicenseState::Expired(l) => Some(&l.chain),
             _ => None,
         }
     }
 
     /// 是否已经解锁调试模式（只有调试功能位的有效授权才算）
     pub fn debug_unlocked(&self) -> bool {
-        matches!(self, LicenseState::Valid(c) if c.feature == FEATURE_DEBUG)
+        matches!(self, LicenseState::Valid(l) if l.claims.feature == FEATURE_DEBUG)
     }
 
     pub fn is_licensed(&self) -> bool {
@@ -201,8 +231,8 @@ pub fn load() -> LicenseState {
         return LicenseState::Missing;
     };
     let state = state_from_text(text.trim());
-    let claims = match state {
-        LicenseState::Valid(claims) => claims,
+    let license = match state {
+        LicenseState::Valid(license) => license,
         other => return other,
     };
 
@@ -221,25 +251,109 @@ pub fn load() -> LicenseState {
     let _ = std::fs::create_dir_all(data_dir());
     let _ = std::fs::write(seen_path(), now.max(seen).to_string());
 
-    LicenseState::Valid(claims)
+    LicenseState::Valid(license)
 }
 
 /// 校验一段授权文本，不落盘
 pub fn state_from_text(text: &str) -> LicenseState {
     match verify_text(text) {
-        Ok(claims) => {
-            if claims.is_expired() {
-                LicenseState::Expired(claims)
+        Ok(license) => {
+            if license.claims.is_expired() {
+                LicenseState::Expired(license)
             } else {
-                LicenseState::Valid(claims)
+                LicenseState::Valid(license)
             }
         }
         Err(e) => LicenseState::Invalid(e),
     }
 }
 
-/// 验签并解析载荷
-pub fn verify_text(text: &str) -> Result<Claims, String> {
+/// 验签并解析授权文本
+///
+/// 两种格式都认：
+/// - 证书链（v2）：一行一张证书，叶在前、根在后，只要叶证书是 L1/L2/L3
+/// - 老的单张证书（v1）：`<载荷>.<签名>` 自签名
+pub fn verify_text(text: &str) -> Result<License, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("授权内容为空".to_string());
+    }
+
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .collect();
+    if lines.is_empty() {
+        return Err("授权内容为空".to_string());
+    }
+
+    let looks_like_chain =
+        lines.len() > 1 || payload_version(lines[0]).map(|v| v >= 2).unwrap_or(false);
+
+    if looks_like_chain {
+        return verify_chain_text(&lines.join("\n"));
+    }
+
+    // 老格式：单张自签名证书，链为空
+    let claims = verify_v1(trimmed)?;
+    Ok(License {
+        chain: Vec::new(),
+        claims,
+    })
+}
+
+/// 只看载荷里的 `v`，用来判断是不是证书链。解析失败返回 None
+fn payload_version(line: &str) -> Option<u64> {
+    let (payload_b64, _) = line.split_once('.')?;
+    let bytes = STANDARD.decode(payload_b64.trim()).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value.get("v")?.as_u64()
+}
+
+/// 校验整条证书链，并把叶证书翻译成授权信息
+fn verify_chain_text(text: &str) -> Result<License, String> {
+    let chain = certchain::parse_chain(text)?;
+    certchain::verify_chain(&chain)?;
+
+    let leaf = chain
+        .first()
+        .ok_or_else(|| "没有找到任何证书".to_string())?;
+    let claims = claims_from_cert(&leaf.payload)?;
+
+    Ok(License { chain, claims })
+}
+
+/// 叶证书 -> 界面用的授权信息
+///
+/// 根证书和顶级证书是签发用的，不能直接拿来登录。
+fn claims_from_cert(payload: &certchain::CertPayload) -> Result<Claims, String> {
+    let level = payload.level().and_then(|l| l.license_level()).ok_or_else(|| {
+        format!(
+            "“{}”是{}证书，本身不能作为登录授权，请导入它签发的 L1/L2/L3 证书链",
+            payload.subject,
+            payload
+                .level()
+                .map(|l| l.code())
+                .unwrap_or("未知等级")
+        )
+    })?;
+
+    Ok(Claims {
+        v: 2,
+        kid: payload.kid.clone(),
+        feature: FEATURE_DEBUG.to_string(),
+        issuer: payload.issuer.clone(),
+        licensee: payload.subject.clone(),
+        level: level.code().to_string(),
+        note: payload.note.clone(),
+        iat: payload.iat,
+        exp: payload.exp,
+    })
+}
+
+/// 老格式（v1）单张证书的验签
+fn verify_v1(text: &str) -> Result<Claims, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("授权内容为空".to_string());
@@ -254,7 +368,7 @@ pub fn verify_text(text: &str) -> Result<Claims, String> {
         .map_err(|_| "授权载荷不是合法的 base64".to_string())?;
     let sig_bytes = STANDARD
         .decode(sig_b64.trim())
-        .map_err(|_| "授权签名不是合法的 base64".to_string())?;
+        .map_err(|_| "签名不是合法的 base64".to_string())?;
 
     // 先解析出 kid，才能知道该用哪把公钥
     let claims: Claims = serde_json::from_slice(&payload)
@@ -282,14 +396,21 @@ pub fn verify_text(text: &str) -> Result<Claims, String> {
         .map_err(|_| "签名验证失败，授权文件可能被改过".to_string())?;
 
     if claims.v != 1 {
-        return Err(format!("不支持的授权格式版本 {}", claims.v));
+        return Err(if claims.v >= 2 {
+            "这是单张的 v2 证书，请导入包含它上级证书的完整证书链".to_string()
+        } else {
+            format!("不支持的授权格式版本 {}", claims.v)
+        });
     }
     Ok(claims)
 }
 
 /// 导入授权文本：验签通过才写入 `license.key`
-pub fn import_text(text: &str) -> Result<Claims, String> {
-    let claims = verify_text(text)?;
+///
+/// 证书链按原样多行保存，下次启动照样整链校验。
+pub fn import_text(text: &str) -> Result<License, String> {
+    let license = verify_text(text)?;
+    let claims = &license.claims;
     if claims.is_expired() {
         return Err(format!(
             "这份授权已于 {} 到期",
@@ -306,7 +427,7 @@ pub fn import_text(text: &str) -> Result<Claims, String> {
         .map_err(|e| format!("保存授权文件失败: {e}"))?;
     // 刚导入就别拿旧的「最晚时间」挡着了
     let _ = std::fs::write(seen_path(), now_unix().to_string());
-    Ok(claims)
+    Ok(license)
 }
 
 /// 删除已导入的授权
