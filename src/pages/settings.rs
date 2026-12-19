@@ -232,16 +232,14 @@ impl SettingsPage {
 
     /// 安全 → 管理员：注册 / 登录 / 更改账户
     ///
-    /// 注册、更改都属于「设密码把软件锁起来」的权力，只给 L3-Owner；
-    /// L1（学生）和 L2（老师）最多凭已有密码登录，不能自己开新账户。
+    /// 注册不校验授权：本地给自己设一道锁，不该由证书发许可。
+    /// 登录和更改必须掌握当前账户密码（或凭授权文件登录）。
     fn admin_section(
         &mut self,
         ui: &mut egui::Ui,
         admin: &mut AdminState,
         toast_manager: &mut ToastManager,
     ) {
-        let is_l3 = self.is_l3();
-
         // 「安全」是板块名，比正文大一点、颜色跟页头「设置」一致，但压不过它的字号
         section_title(ui, "安全", 16.0, ui.visuals().text_color());
         ui.separator();
@@ -249,18 +247,14 @@ impl SettingsPage {
 
         ui.horizontal(|ui| {
             if !admin.has_accounts() {
-                // 还没注册过：只留注册入口，注册完这个按钮就消失
-                let resp = ui.add_enabled(
-                    is_l3,
-                    egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)),
-                );
-                if resp.clicked() {
+                // 还没注册过：只留注册入口，注册完这个按钮就消失。
+                // 注册不再要授权——本地给自己设一道锁，不该由证书来发许可。
+                if ui
+                    .add(egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)))
+                    .on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置")
+                    .clicked()
+                {
                     admin.open_register(toast_manager);
-                }
-                if is_l3 {
-                    resp.on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置");
-                } else {
-                    resp.on_hover_text("注册管理员账户需要 L3-Owner 授权");
                 }
             } else {
                 // 已经有账户了：登录了就换成退出，没登录才显示登录
@@ -306,13 +300,11 @@ impl SettingsPage {
                     .small()
                     .weak(),
             );
-            if !is_l3 {
-                ui.label(
-                    egui::RichText::new("注册管理员账户需要 L3-Owner 授权：导入上级授权后才能注册")
-                        .small()
-                        .weak(),
-                );
-            }
+            ui.label(
+                egui::RichText::new("注册一个管理员账户，之后启动软件需要先登录，防止别人改动设置")
+                    .small()
+                    .weak(),
+            );
         }
 
         ui.label(
