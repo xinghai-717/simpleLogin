@@ -45,9 +45,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          # key 里带 run_id 是为了每次都存一份新缓存，restore-keys 负责接上上一份。
-          # 这些缓存都落在 master 作用域，后续发版才能复用。
-          key: release-cargo-${{ github.run_id }}
+          # 依赖缓存按 Cargo.lock 分代：lock 没变就一直复用同一份，不再每次发版堆一份
+          key: release-cargo-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             release-cargo-
 
@@ -55,7 +54,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target
-          key: release-target-${{ github.run_id }}
+          key: release-target-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
             release-target-
 
