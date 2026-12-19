@@ -375,6 +375,57 @@ class Session:
                 out.append((False, f"{name} 推送失败：{e}"))
         return out
 
+    def artifact_page(self, art: dict) -> str:
+        """artifact 的网页地址。新版 API 不再返回 html_url，得自己拼。"""
+        run_id = (art.get("workflow_run") or {}).get("id") or (self.run or {}).get("id") or 0
+        return art.get("html_url") or (
+            f"https://github.com/{self.repo}/actions/runs/{run_id}"
+            f"/artifacts/{art.get('id')}"
+        )
+
+    def artifact_digest(self, art: dict) -> str:
+        """新版 artifact 带 digest（sha256:...），拿来做校验值展示。"""
+        digest = art.get("digest") or ""
+        return digest.replace("sha256:", "")[:16] if digest else ""
+
+    def download_artifact(self, art: dict, folder: Path) -> tuple[Path, list[Path]]:
+        """下载 artifact 的 zip 并解开，返回 (zip 路径, 解出来的文件列表)。
+
+        upload-artifact@v4 之后一个 artifact 常常装着好几个文件
+        （比如 exe + SHA256.txt），只把 zip 丢给下载器的话还得自己解一遍。
+        这里按 zip 逐个文件落地，顺手挡掉 ../ 这种越界路径。
+        """
+        if art.get("expired"):
+            raise RuntimeError("这个产物已经过期，GitHub 上删掉了")
+        name = art.get("name") or f"artifact-{art.get('id')}"
+        direct = signed_direct_url(art["archive_download_url"], self.token)
+        req = urllib.request.Request(
+            direct, headers={"User-Agent": "simplelogin-gh-actions"}
+        )
+        with urllib.request.urlopen(req, timeout=600) as resp:
+            blob = resp.read()
+
+        folder.mkdir(parents=True, exist_ok=True)
+        zip_path = folder / f"{name}.zip"
+        zip_path.write_bytes(blob)
+
+        out_dir = (folder / name).resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        files: list[Path] = []
+        with zipfile.ZipFile(zip_path) as zf:
+            for member in zf.infolist():
+                if member.is_dir():
+                    continue
+                target = (out_dir / member.filename).resolve()
+                # zip 里的相对路径是平的，但还是兜一层，别让恶意包写到别的目录
+                if out_dir != target and out_dir not in target.parents:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(member) as src, open(target, "wb") as dst:
+                    dst.write(src.read())
+                files.append(target)
+        return zip_path, files
+
     def logs_api_url(self) -> str:
         assert self.run
         return f"{API}/repos/{self.repo}/actions/runs/{self.run['id']}/logs"
@@ -616,7 +667,8 @@ def _run_gui(argv: list[str], defaults: argparse.Namespace) -> int:
 
     # ---------------------------------------------------------------- 行
     def link_row(title: str, meta: str, *, page: str | None, copy_text: str,
-                 on_push=None, push_text: str = "推 aria2") -> QWidget:
+                 on_push=None, push_text: str = "推 aria2",
+                 on_extra=None, extra_text: str = "下载并解压") -> QWidget:
         wrap = QFrame()
         wrap.setObjectName("row")
         lay = QHBoxLayout(wrap)
@@ -656,6 +708,13 @@ def _run_gui(argv: list[str], defaults: argparse.Namespace) -> int:
             btn_push.setCursor(Qt.PointingHandCursor)
             btn_push.clicked.connect(lambda: on_push())
             lay.addWidget(btn_push)
+
+        if on_extra:
+            btn_extra = QPushButton(extra_text)
+            btn_extra.setObjectName("mini")
+            btn_extra.setCursor(Qt.PointingHandCursor)
+            btn_extra.clicked.connect(lambda: on_extra())
+            lay.addWidget(btn_extra)
 
         return wrap
 
@@ -1111,16 +1170,19 @@ def _run_gui(argv: list[str], defaults: argparse.Namespace) -> int:
             for art in arts:
                 expired = art.get("expired")
                 meta = "已过期" if expired else human_size(art.get("size_in_bytes"))
-                page = art.get("html_url") or (
-                    f"https://github.com/{s.repo}/actions/runs/{s.run['id']}"
-                    f"/artifacts/{art.get('id')}"
-                )
+                digest = s.artifact_digest(art)
+                if digest:
+                    # 新版 artifact 才带 digest，顺手把校验值摆出来
+                    meta += f" · sha256:{digest}…"
                 wrap = link_row(
                     art.get("name") or "artifact",
                     f"构建产物 · {meta}",
-                    page=page,
+                    page=s.artifact_page(art),
                     copy_text=art.get("archive_download_url") or "",
                     on_push=None if expired else self._push_artifacts,
+                    on_extra=None if expired else (
+                        lambda a=art: self._download_artifact(a)
+                    ),
                 )
                 self.art_box.addWidget(wrap)
 
@@ -1204,6 +1266,21 @@ def _run_gui(argv: list[str], defaults: argparse.Namespace) -> int:
                 return
             dest = Path(path)
             self._run_work(lambda: self.session.save_logs(dest), "正在下载日志…")
+
+        def _download_artifact(self, art: dict) -> None:
+            """artifact 里可能是好几个文件，单独开个入口：下 zip 再逐个解开。"""
+            start = str(Path.home() / "Downloads" / "simplelogin-actions")
+            folder = QFileDialog.getExistingDirectory(self, "产物解压到哪里", start)
+            if not folder:
+                return
+
+            def job():
+                zip_path, files = self.session.download_artifact(art, Path(folder))
+                names = "、".join(f.name for f in files[:4])
+                more = f" 等 {len(files)} 个文件" if len(files) > 4 else ""
+                return f"已解开 {zip_path.name} → {names}{more}"
+
+            self._run_work(job, "正在下载产物…")
 
         def _open_run_page(self) -> None:
             if not self.session.run:
@@ -1348,8 +1425,11 @@ def print_session(s: Session) -> None:
     for art in s.artifacts:
         state = "已过期" if art.get("expired") else human_size(art.get("size_in_bytes"))
         _say(f"  {Tone.BOLD}{art.get('name')}{Tone.OFF}  {state}")
-        _say(f"    页面  {art.get('html_url') or ''}")
-        _say(f"    直链  {art.get('archive_download_url')}   （需 token）")
+        _say(f"    页面  {s.artifact_page(art)}")
+        _say(f"    直链  {art.get('archive_download_url')}   （需 token，zip 里可能有多个文件）")
+        digest = s.artifact_digest(art)
+        if digest:
+            _say(f"    sha256  {digest}…")
         _say(f"{Tone.GRAY}    命令  gh run download {run['id']} -n {art.get('name')}{Tone.OFF}")
 
     _say()
@@ -1382,6 +1462,36 @@ def pick_run(s: Session, limit: int = 10) -> dict:
     return runs[idx]
 
 
+def download_artifacts_cli(s: Session) -> None:
+    """把 artifact 下下来解开：v4 之后一个 artifact 里常有几个文件，只拿 zip 还得自己解。"""
+    alive = [a for a in s.artifacts if not a.get("expired")]
+    if not alive:
+        _say(f"{Tone.YELLOW}  没有可下载的产物（可能已过期）{Tone.OFF}")
+        return
+    if len(alive) == 1:
+        art = alive[0]
+    else:
+        for i, a in enumerate(alive, 1):
+            _say(f"  {i}. {a.get('name')}  {human_size(a.get('size_in_bytes'))}")
+        raw = input(f"选哪个（1-{len(alive)}，回车用第一个）: ").strip()
+        idx = int(raw) - 1 if raw.isdigit() and 1 <= int(raw) <= len(alive) else 0
+        art = alive[idx]
+
+    dest = Path.cwd() / f"artifacts-{s.run['id']}" if s.run else Path.cwd() / "artifacts"
+    try:
+        zip_path, files = s.download_artifact(art, dest)
+    except Exception as e:  # noqa: BLE001
+        _say(f"{Tone.RED}  下载失败：{e}{Tone.OFF}")
+        return
+    _say(f"{Tone.GREEN}  已保存 {zip_path}{Tone.OFF}")
+    for f in files:
+        try:
+            shown = f.relative_to(dest)
+        except ValueError:
+            shown = f
+        _say(f"    {shown}  {human_size(f.stat().st_size)}")
+
+
 CLI_MENU = """
 操作
   1  推送构建产物到 aria2
@@ -1389,6 +1499,7 @@ CLI_MENU = """
   3  推送 Release 资产到 aria2
   4  把日志 zip 存到本地
   5  列出最近运行并切换
+  6  下载产物 zip 并解压（一个产物里可能是多个文件）
   r  刷新   w  持续监视到结束   q  退出
 """
 
@@ -1432,6 +1543,8 @@ def cli_interactive(s: Session) -> None:
             _say(s.save_logs(Path.cwd() / f"run-{s.run['id']}-logs.zip"))
         elif cmd == "5":
             s.load(pick_run(s))
+        elif cmd == "6":
+            download_artifacts_cli(s)
 
 
 def main(argv: list[str] | None = None) -> int:
