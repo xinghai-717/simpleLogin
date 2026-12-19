@@ -24,7 +24,7 @@ use std::time::Duration;
 use shipup::{Manifest, ReleaseProvider};
 
 /// 发布模式下的清单地址
-const PCL_URL_RELEASE: &str = "https://serverupdate.wrh6.qzz.io/simple_login";
+const PCL_URL_RELEASE: &str = "https://simplelogin.wrh6.qzz.io/simple_login";
 /// 调试构建指本地，跟老清单的行为保持一致
 const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
 
