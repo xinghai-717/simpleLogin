@@ -105,7 +105,9 @@ jobs:
       - name: 缓存 cargo 与 target
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux-gnu-debug
+          # 带上发行版：22.04 与 24.04 的产物不通用，混用会让 keyring 这类
+          # 按平台分支编译的 crate 在缓存里对不上
+          shared-key: linux-gnu-debug-2204
 
       - name: 显示工具链信息
         run: |
