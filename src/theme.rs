@@ -77,7 +77,7 @@ fn query_linux_theme() -> Option<egui::Theme> {
             .filter(|v| !v.is_empty())
     }
 
-    /// XFCE 那种 <property name="Net/ThemeName" value="Adwaita-dark"/>
+    /// XFCE 的 xsettings.xml，认 name="ThemeName" 也认扁平的 name="Net/ThemeName"
     fn xml_prop(text: &str, name: &str) -> Option<String> {
         let needle = format!("name=\"{name}\"");
         for line in text.lines() {
@@ -147,7 +147,7 @@ fn query_linux_theme() -> Option<egui::Theme> {
     }
 
     /// SIMPLELOGIN_THEME_DEBUG=1 时把每一步探测结果打到 stderr，只打变化
-    fn trace(steps: &[(&str, Option<egui::Theme>)]) {
+    fn trace(steps: &[(String, Option<egui::Theme>)]) {
         use std::sync::Mutex;
         if std::env::var_os("SIMPLELOGIN_THEME_DEBUG").is_none() {
             return;
@@ -167,15 +167,15 @@ fn query_linux_theme() -> Option<egui::Theme> {
     }
 
     fn settle(
-        steps: &mut Vec<(&'static str, Option<egui::Theme>)>,
-        name: &'static str,
+        steps: &mut Vec<(String, Option<egui::Theme>)>,
+        name: impl Into<String>,
         theme: Option<egui::Theme>,
     ) -> Option<egui::Theme> {
-        steps.push((name, theme));
+        steps.push((name.into(), theme));
         theme
     }
 
-    let mut steps: Vec<(&'static str, Option<egui::Theme>)> = Vec::new();
+    let mut steps: Vec<(String, Option<egui::Theme>)> = Vec::new();
 
     // 1) XDG portal 的 color-scheme：GTK4 / libadwaita 真正读的那个值，
     //    GNOME、KDE、sway 都注册了它，比某个桌面的私有开关通用
@@ -228,25 +228,32 @@ fn query_linux_theme() -> Option<egui::Theme> {
         return Some(theme);
     }
 
-    // 3) 主题名：GNOME 走 gsettings，XFCE / i3 / Cinnamon 这类看 settings.ini
-    let mut theme_name = sh(
+    // 3) 主题名：候选来源全收一遍，再挑里面带 dark/light 线索的那个。
+    //    GNOME 走 gsettings，XFCE / i3 / Cinnamon 看 settings.ini 和 xsettings.xml。
+    //    注意 XFCE 写的是嵌套结构：Net 下面的 ThemeName，不是扁平的 Net/ThemeName
+    let mut names: Vec<String> = Vec::new();
+    if let Some(name) = sh(
         "gsettings",
         &["get", "org.gnome.desktop.interface", "gtk-theme"],
     )
-    .map(|name| name.trim().trim_matches('\'').to_string());
-    if theme_name.is_none() {
-        theme_name = home_file(".config/gtk-3.0/settings.ini")
-            .and_then(|text| ini_get(&text, "gtk-theme-name"));
+    .map(|name| name.trim().trim_matches('\'').to_string())
+    {
+        names.push(name);
     }
-    if theme_name.is_none() {
-        theme_name = home_file(".config/gtk-4.0/settings.ini")
-            .and_then(|text| ini_get(&text, "gtk-theme-name"));
+    for rel in [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"] {
+        if let Some(name) = home_file(rel).and_then(|text| ini_get(&text, "gtk-theme-name")) {
+            names.push(name);
+        }
     }
-    if theme_name.is_none() {
-        theme_name = home_file(".config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml")
-            .and_then(|text| xml_prop(&text, "Net/ThemeName"));
+    if let Some(text) = home_file(".config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml") {
+        for key in ["ThemeName", "Net/ThemeName"] {
+            if let Some(name) = xml_prop(&text, key) {
+                names.push(name);
+                break;
+            }
+        }
     }
-    let by_name = theme_name.as_deref().and_then(|name| {
+    let by_name = names.iter().find_map(|name| {
         if name.contains("dark") {
             Some(egui::Theme::Dark)
         } else if name.contains("light") {
@@ -255,7 +262,7 @@ fn query_linux_theme() -> Option<egui::Theme> {
             None
         }
     });
-    if let Some(theme) = settle(&mut steps, "theme-name", by_name) {
+    if let Some(theme) = settle(&mut steps, format!("theme-name[{}]", names.join(" ")), by_name) {
         trace(&steps);
         return Some(theme);
     }
@@ -307,14 +314,14 @@ fn query_linux_theme() -> Option<egui::Theme> {
     }
 
     // 7) 主题名既不写 dark 也不写 light（比如 Catppuccin-Mocha）：翻主题自己的 CSS 看背景色
-    let by_css = theme_name.as_deref().and_then(theme_by_css);
+    let by_css = names.iter().find_map(|name| theme_by_css(name));
     if let Some(theme) = settle(&mut steps, "theme-css", by_css) {
         trace(&steps);
         return Some(theme);
     }
 
     // 8) gsettings 明确回过 default、主题名也是普通名字：就是 GTK 默认的亮色
-    let by_default = (scheme_answered && theme_name.is_some()).then_some(egui::Theme::Light);
+    let by_default = (scheme_answered && !names.is_empty()).then_some(egui::Theme::Light);
     settle(&mut steps, "default", by_default);
     trace(&steps);
     by_default
