@@ -38,6 +38,7 @@ fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::N
     // with_inner_size 只在第一次启动时生效，之后窗口尺寸由 app.ron 里的记录恢复
     let mut viewport = egui::ViewportBuilder::default()
         .with_icon(Arc::new(load_icon()))
+        .with_title(simple_login::build_info::window_title())
         .with_inner_size(crate::app::DEFAULT_WINDOW)
         .with_min_inner_size(crate::app::MIN_WINDOW)
         .with_maximize_button(false)

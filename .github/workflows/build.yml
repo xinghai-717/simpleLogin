@@ -45,7 +45,11 @@ jobs:
 
       - name: 编译 debug
         # 连 license-gen 一起编，签发工具也归 CI 看着，免得它悄悄坏掉
-        run: cargo build --locked --bins
+        # 提交号和时间是编译期注入的，界面上能看出这个 exe 是哪一次构建
+        run: |
+          $env:SIMPLELOGIN_BUILD_SHA = "${{ github.sha }}"
+          $env:SIMPLELOGIN_BUILD_TIME = (Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy-MM-dd HH:mm")
+          cargo build --locked --bins
 
       - name: 整理产物并计算校验值
         shell: pwsh

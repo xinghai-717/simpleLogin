@@ -74,7 +74,7 @@ impl AboutPage {
         ui.separator();
 
         // --- 彩蛋逻辑 ---
-        let version_text = format!("版本号 v{}", env!("CARGO_PKG_VERSION"));
+        let version_text = simple_login::build_info::version_line();
         let text_color = ui.visuals().text_color();
         let version_label = ui.add(
             egui::Label::new(egui::RichText::new(version_text).color(text_color))
