@@ -693,6 +693,9 @@ impl eframe::App for MyApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.toast_manager.render(ui.ctx());
 
+        // 公告窗口是独立的系统窗口，关在哪个页面上都该弹出来
+        self.about.tick(&self.update_manager);
+
         // 启动动画没放完就先只画它，主界面等它退场
         if self.splash.is_some() {
             let mut finished = false;
@@ -795,6 +798,9 @@ impl eframe::App for MyApp {
                 Page::About => self.about.ui(ui, &mut self.toast_manager, &mut self.update_manager),
             }
         });
+
+        // 公告窗口单独一个系统窗口，每帧都得注册一次
+        self.about.render_notes_window(ui.ctx());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

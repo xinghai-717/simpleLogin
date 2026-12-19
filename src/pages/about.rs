@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use eframe::egui;
 use crate::update_manager::{UpdateManager, UpdateState};
@@ -40,6 +42,15 @@ fn show_release_notes(
     });
 }
 
+/// 公告窗口拆成独立系统窗口后的共享状态。
+/// viewport 的回调要求 'static，碰不到 AboutPage 自己，只能把要用的东西装进 Arc。
+struct NotesWindow {
+    /// 窗口被点了关闭后置 false，下一帧就不再往 egui 里注册
+    open: Arc<AtomicBool>,
+    text: Arc<Mutex<String>>,
+    cache: Arc<Mutex<egui_commonmark::CommonMarkCache>>,
+}
+
 pub struct AboutPage {
     /// Markdown 渲染缓存（图片、代码块高亮之类的中间结果）
     md_cache: egui_commonmark::CommonMarkCache,
@@ -47,8 +58,8 @@ pub struct AboutPage {
     last_click_time: Option<Instant>,
     /// 彩蛋是否已解锁（解锁后直接把文字插进页面里）
     egg_unlocked: bool,
-    /// 公告弹窗是否开着
-    notes_open: bool,
+    /// 公告独立窗口，None 表示没开
+    notes_window: Option<NotesWindow>,
     /// 点了「查看公告」或「检查更新」，等清单回来再弹窗
     notes_pending: bool,
 }
@@ -60,7 +71,7 @@ impl Default for AboutPage {
             click_count: 0,
             last_click_time: None,
             egg_unlocked: false,
-            notes_open: false,
+            notes_window: None,
             notes_pending: false,
         }
     }
@@ -83,8 +94,8 @@ impl AboutPage {
         });
     }
 
-    /// 点了按钮之后，等清单回话再决定弹不弹窗
-    fn poll_notes_dialog(&mut self, update_manager: &UpdateManager) {
+    /// 公告到手（或者检查收尾了）就开窗。放在 app 每帧调，切页面也不影响。
+    pub fn tick(&mut self, update_manager: &UpdateManager) {
         if !self.notes_pending {
             return;
         }
@@ -96,37 +107,48 @@ impl AboutPage {
             );
         if settled {
             self.notes_pending = false;
-            self.notes_open = true;
+            let text = update_manager.release_notes.clone();
+            self.open_notes_window(text.as_deref());
         }
     }
 
-    /// 居中浮窗显示更新公告，正文照样走 Markdown 渲染
-    fn notes_dialog(&mut self, ctx: &egui::Context, update_manager: &UpdateManager) {
-        if !self.notes_open {
+    /// 用一个独立系统窗口显示公告：能拖出主窗口，放到屏幕任意位置
+    fn open_notes_window(&mut self, text: Option<&str>) {
+        self.notes_window = Some(NotesWindow {
+            open: Arc::new(AtomicBool::new(true)),
+            text: Arc::new(Mutex::new(text.unwrap_or_default().to_string())),
+            cache: Arc::new(Mutex::new(egui_commonmark::CommonMarkCache::default())),
+        });
+    }
+
+    /// 每帧往 egui 注册一次这个 viewport，不注册窗口就没了
+    pub fn render_notes_window(&mut self, ctx: &egui::Context) {
+        let Some(window) = self.notes_window.as_ref() else {
+            return;
+        };
+        if !window.open.load(Ordering::Relaxed) {
+            self.notes_window = None;
             return;
         }
-        let mut open = true;
-        let notes = update_manager.release_notes.as_deref();
-        let cache = &mut self.md_cache;
-        egui::Window::new("更新公告")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(560.0)
-            .max_width(760.0)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                match notes.map(str::trim).filter(|s| !s.is_empty()) {
-                    Some(text) => {
-                        egui::ScrollArea::vertical()
-                            .max_height(420.0)
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                egui_commonmark::CommonMarkViewer::new().show(ui, cache, text);
-                            });
-                    }
-                    None => {
+
+        let open = window.open.clone();
+        let text = window.text.clone();
+        let cache = window.cache.clone();
+
+        ctx.show_viewport_deferred(
+            egui::ViewportId::from_hash_of("simplelogin-release-notes"),
+            egui::ViewportBuilder::default()
+                .with_title("更新公告")
+                .with_inner_size([620.0, 540.0])
+                .with_min_inner_size([360.0, 240.0])
+                .with_resizable(true),
+            move |ui, _class| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let empty = text
+                        .lock()
+                        .map(|t| t.trim().is_empty())
+                        .unwrap_or(true);
+                    if empty {
                         ui.label("这次检查没有拿到更新公告。");
                         ui.add_space(6.0);
                         ui.label(
@@ -136,23 +158,32 @@ impl AboutPage {
                             .size(12.0)
                             .weak(),
                         );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if let (Ok(t), Ok(mut c)) = (text.lock(), cache.lock()) {
+                                    egui_commonmark::CommonMarkViewer::new()
+                                        .show(ui, &mut c, t.as_str());
+                                }
+                            });
                     }
+                });
+
+                // 用户点了窗口的关闭按钮：记下来，下一帧不再注册
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    open.store(false, Ordering::Relaxed);
                 }
-            });
-        if !open {
-            self.notes_open = false;
-        }
+            },
+        );
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
-        self.poll_notes_dialog(update_manager);
-
         // 更新公告是整个 release notes，比一屏长，页面得能滚
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.body(ui, toast_manager, update_manager));
-
-        self.notes_dialog(ui.ctx(), update_manager);
     }
 
     fn body(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
@@ -213,9 +244,9 @@ impl AboutPage {
         match &update_manager.state {
             UpdateState::Idle => {
                 if ui.button("查看公告").clicked() {
-                    if update_manager.release_notes.is_some() {
-                        // 上一轮拿到的公告还在，直接弹出来
-                        self.notes_open = true;
+                    if let Some(text) = update_manager.release_notes.clone() {
+                        // 上一轮拿到的公告还在，直接开窗
+                        self.open_notes_window(Some(&text));
                     } else {
                         // 只看公告，别顺手把安装包也拉下来
                         self.notes_pending = true;
