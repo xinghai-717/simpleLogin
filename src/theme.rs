@@ -11,11 +11,11 @@ pub enum AppTheme {
 impl AppTheme {
     pub fn get_theme(&self, ctx: &egui::Context) -> egui::Theme {
         match self {
-            // winit 在 Linux 上基本拿不到系统主题（返回 None），
-            // 直接 unwrap_or(Light) 会让「跟随系统」永远停在浅色
-            AppTheme::System => ctx
-                .system_theme()
-                .or_else(system_theme_fallback)
+            // Linux 上 winit 上报的系统主题只在启动那一下准，用户在系统里换成亮色
+            // 收不到 ThemeChanged 就永远停在旧值，所以优先用自己探测的结果，
+            // 探测不到（没有 gsettings / kdeglobals）再退回 winit 给的值
+            AppTheme::System => system_theme_fallback()
+                .or_else(|| ctx.system_theme())
                 .unwrap_or(egui::Theme::Light),
             AppTheme::Light => egui::Theme::Light,
             AppTheme::Dark => egui::Theme::Dark,
