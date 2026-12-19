@@ -47,6 +47,10 @@ pub struct AboutPage {
     last_click_time: Option<Instant>,
     /// 彩蛋是否已解锁（解锁后直接把文字插进页面里）
     egg_unlocked: bool,
+    /// 公告弹窗是否开着
+    notes_open: bool,
+    /// 点了「查看公告」或「检查更新」，等清单回来再弹窗
+    notes_pending: bool,
 }
 
 impl Default for AboutPage {
@@ -56,6 +60,8 @@ impl Default for AboutPage {
             click_count: 0,
             last_click_time: None,
             egg_unlocked: false,
+            notes_open: false,
+            notes_pending: false,
         }
     }
 }
@@ -77,11 +83,76 @@ impl AboutPage {
         });
     }
 
+    /// 点了按钮之后，等清单回话再决定弹不弹窗
+    fn poll_notes_dialog(&mut self, update_manager: &UpdateManager) {
+        if !self.notes_pending {
+            return;
+        }
+        // 公告到手，或者检查已经收尾（没公告也算收尾），就别一直挂着
+        let settled = update_manager.release_notes.is_some()
+            || !matches!(
+                update_manager.state,
+                UpdateState::Checking | UpdateState::Idle
+            );
+        if settled {
+            self.notes_pending = false;
+            self.notes_open = true;
+        }
+    }
+
+    /// 居中浮窗显示更新公告，正文照样走 Markdown 渲染
+    fn notes_dialog(&mut self, ctx: &egui::Context, update_manager: &UpdateManager) {
+        if !self.notes_open {
+            return;
+        }
+        let mut open = true;
+        let notes = update_manager.release_notes.as_deref();
+        let cache = &mut self.md_cache;
+        egui::Window::new("更新公告")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(560.0)
+            .max_width(760.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                match notes.map(str::trim).filter(|s| !s.is_empty()) {
+                    Some(text) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui_commonmark::CommonMarkViewer::new().show(ui, cache, text);
+                            });
+                    }
+                    None => {
+                        ui.label("这次检查没有拿到更新公告。");
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "服务器没返回 release_note，或者清单压根没读到（本地调试时记得先起 tools/local-update-server.py）。",
+                            )
+                            .size(12.0)
+                            .weak(),
+                        );
+                    }
+                }
+            });
+        if !open {
+            self.notes_open = false;
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
+        self.poll_notes_dialog(update_manager);
+
         // 更新公告是整个 release notes，比一屏长，页面得能滚
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| self.body(ui, toast_manager, update_manager));
+
+        self.notes_dialog(ui.ctx(), update_manager);
     }
 
     fn body(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
@@ -141,8 +212,19 @@ impl AboutPage {
 
         match &update_manager.state {
             UpdateState::Idle => {
+                if ui.button("查看公告").clicked() {
+                    if update_manager.release_notes.is_some() {
+                        // 上一轮拿到的公告还在，直接弹出来
+                        self.notes_open = true;
+                    } else {
+                        // 只看公告，别顺手把安装包也拉下来
+                        self.notes_pending = true;
+                        update_manager.start_check(false, false);
+                    }
+                }
                 if ui.button("检查更新").clicked() {
                     // 手动模式：用户主动点的，一定下载，但不自动重启
+                    self.notes_pending = true;
                     update_manager.start_check(true, false);
                 }
             }
