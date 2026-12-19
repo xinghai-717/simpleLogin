@@ -51,62 +51,271 @@ fn system_theme_fallback() -> Option<egui::Theme> {
 
 #[cfg(target_os = "linux")]
 fn query_linux_theme() -> Option<egui::Theme> {
-    fn gsettings(args: &[&str]) -> Option<String> {
-        let out = std::process::Command::new("gsettings")
-            .args(args)
-            .output()
-            .ok()?;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    /// 跑条命令拿 stdout，统一转小写方便匹配
+    fn sh(cmd: &str, args: &[&str]) -> Option<String> {
+        let out = Command::new(cmd).args(args).output().ok()?;
         if !out.status.success() {
             return None;
         }
         Some(String::from_utf8_lossy(&out.stdout).to_ascii_lowercase())
     }
 
-    // GNOME 42+ 的官方开关
-    if let Some(scheme) = gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"]) {
-        if scheme.contains("prefer-dark") {
-            return Some(egui::Theme::Dark);
-        }
-        if scheme.contains("prefer-light") {
-            return Some(egui::Theme::Light);
-        }
+    fn home_file(rel: &str) -> Option<String> {
+        let home = std::env::var_os("HOME")?;
+        std::fs::read_to_string(Path::new(&home).join(rel)).ok()
     }
 
-    // 老一点的桌面只给了主题名，比如 Adwaita-dark
-    if let Some(name) = gsettings(&["get", "org.gnome.desktop.interface", "gtk-theme"]) {
-        if name.contains("dark") {
-            return Some(egui::Theme::Dark);
-        }
-        if name.contains("light") {
-            return Some(egui::Theme::Light);
-        }
+    /// 从 key=value 里取值，跳过不相关的行
+    fn ini_get(text: &str, key: &str) -> Option<String> {
+        text.lines()
+            .filter_map(|line| line.trim().split_once('='))
+            .find(|(k, _)| k.trim().eq_ignore_ascii_case(key))
+            .map(|(_, v)| v.trim().trim_matches('"').to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
     }
 
-    // KDE：配色方案名里带 Dark 就是深色
-    if let Some(home) = std::env::var_os("HOME") {
-        let path = std::path::Path::new(&home).join(".config/kdeglobals");
-        if let Ok(text) = std::fs::read_to_string(path) {
-            for line in text.lines() {
-                let line = line.trim();
-                if let Some(scheme) = line.strip_prefix("ColorScheme=") {
-                    let scheme = scheme.to_ascii_lowercase();
-                    if scheme.contains("dark") {
-                        return Some(egui::Theme::Dark);
-                    }
-                    if !scheme.is_empty() {
-                        return Some(egui::Theme::Light);
-                    }
+    /// XFCE 那种 <property name="Net/ThemeName" value="Adwaita-dark"/>
+    fn xml_prop(text: &str, name: &str) -> Option<String> {
+        let needle = format!("name=\"{name}\"");
+        for line in text.lines() {
+            let Some(at) = line.find(&needle) else { continue };
+            let rest = &line[at + needle.len()..];
+            let Some(at) = rest.find("value=\"") else {
+                continue;
+            };
+            let rest = &rest[at + 7..];
+            let Some(end) = rest.find('"') else { continue };
+            let value = rest[..end].trim().to_ascii_lowercase();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+        None
+    }
+
+    /// 主题按 CSS 里声明的背景色算亮度：主题名不带 dark/light 字样时靠这个
+    fn css_theme(css: &str) -> Option<egui::Theme> {
+        let text = css.to_ascii_lowercase();
+        for key in [
+            "@define-color theme_bg_color",
+            "@define-color theme_base_color",
+            "@define-color window_bg_color",
+        ] {
+            let Some(at) = text.find(key) else { continue };
+            let rest = &text[at + key.len()..];
+            let Some(at) = rest.find('#') else { continue };
+            let hex = &rest[at + 1..];
+            if hex.len() < 6 || !hex[..6].chars().all(|c| c.is_ascii_hexdigit()) {
+                continue;
+            }
+            let Ok(rgb) = u32::from_str_radix(&hex[..6], 16) else {
+                continue;
+            };
+            let (r, g, b) = ((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+            let luma = (r * 299 + g * 587 + b * 114) / 1000;
+            return Some(if luma < 128 {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            });
+        }
+        None
+    }
+
+    fn theme_by_css(name: &str) -> Option<egui::Theme> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(home) = std::env::var_os("HOME") {
+            let home = Path::new(&home);
+            roots.push(home.join(".themes").join(name));
+            roots.push(home.join(".local/share/themes").join(name));
+        }
+        roots.push(Path::new("/usr/share/themes").join(name));
+        for root in roots {
+            for rel in ["gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
+                let Ok(css) = std::fs::read_to_string(root.join(rel)) else {
+                    continue;
+                };
+                if let Some(theme) = css_theme(&css) {
+                    return Some(theme);
                 }
             }
         }
+        None
     }
 
-    // 手动指定的 GTK_THEME=Adwaita:dark 也算
-    if let Ok(theme) = std::env::var("GTK_THEME") {
-        if theme.to_ascii_lowercase().contains("dark") {
-            return Some(egui::Theme::Dark);
+    /// SIMPLELOGIN_THEME_DEBUG=1 时把每一步探测结果打到 stderr，只打变化
+    fn trace(steps: &[(&str, Option<egui::Theme>)]) {
+        use std::sync::Mutex;
+        if std::env::var_os("SIMPLELOGIN_THEME_DEBUG").is_none() {
+            return;
         }
+        static LAST: Mutex<String> = Mutex::new(String::new());
+        let text = steps
+            .iter()
+            .map(|(name, theme)| format!("{name}={theme:?}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let Ok(mut last) = LAST.lock() else { return };
+        if *last == text {
+            return;
+        }
+        eprintln!("[theme] {text}");
+        *last = text;
     }
 
-    None
+    fn settle(
+        steps: &mut Vec<(&'static str, Option<egui::Theme>)>,
+        name: &'static str,
+        theme: Option<egui::Theme>,
+    ) -> Option<egui::Theme> {
+        steps.push((name, theme));
+        theme
+    }
+
+    let mut steps: Vec<(&'static str, Option<egui::Theme>)> = Vec::new();
+
+    // 1) XDG portal 的 color-scheme：GTK4 / libadwaita 真正读的那个值，
+    //    GNOME、KDE、sway 都注册了它，比某个桌面的私有开关通用
+    let portal = sh(
+        "gdbus",
+        &[
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.portal.Desktop",
+            "--object-path",
+            "/org/freedesktop/portal/desktop",
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.freedesktop.appearance",
+            "color-scheme",
+        ],
+    )
+    .and_then(|out| {
+        if out.contains("uint32 1") {
+            Some(egui::Theme::Dark)
+        } else if out.contains("uint32 2") {
+            Some(egui::Theme::Light)
+        } else {
+            None
+        }
+    });
+    if let Some(theme) = settle(&mut steps, "portal", portal) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 2) GNOME 42+ 自己的开关
+    let scheme_raw = sh(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+    );
+    let scheme_answered = scheme_raw.is_some();
+    let scheme = scheme_raw.as_deref().and_then(|scheme| {
+        if scheme.contains("prefer-dark") {
+            Some(egui::Theme::Dark)
+        } else if scheme.contains("prefer-light") {
+            Some(egui::Theme::Light)
+        } else {
+            None
+        }
+    });
+    if let Some(theme) = settle(&mut steps, "color-scheme", scheme) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 3) 主题名：GNOME 走 gsettings，XFCE / i3 / Cinnamon 这类看 settings.ini
+    let mut theme_name = sh(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+    )
+    .map(|name| name.trim().trim_matches('\'').to_string());
+    if theme_name.is_none() {
+        theme_name = home_file(".config/gtk-3.0/settings.ini")
+            .and_then(|text| ini_get(&text, "gtk-theme-name"));
+    }
+    if theme_name.is_none() {
+        theme_name = home_file(".config/gtk-4.0/settings.ini")
+            .and_then(|text| ini_get(&text, "gtk-theme-name"));
+    }
+    if theme_name.is_none() {
+        theme_name = home_file(".config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml")
+            .and_then(|text| xml_prop(&text, "Net/ThemeName"));
+    }
+    let by_name = theme_name.as_deref().and_then(|name| {
+        if name.contains("dark") {
+            Some(egui::Theme::Dark)
+        } else if name.contains("light") {
+            Some(egui::Theme::Light)
+        } else {
+            None
+        }
+    });
+    if let Some(theme) = settle(&mut steps, "theme-name", by_name) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 4) gtk-application-prefer-dark-theme=1：不少 DE 切深色只动这一项
+    let prefer_dark = [".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini"]
+        .iter()
+        .filter_map(|rel| home_file(rel))
+        .any(|text| {
+            matches!(
+                ini_get(&text, "gtk-application-prefer-dark-theme").as_deref(),
+                Some("1") | Some("true") | Some("yes")
+            )
+        });
+    if let Some(theme) = settle(&mut steps, "prefer-dark", prefer_dark.then_some(egui::Theme::Dark)) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 5) KDE：配色方案名带 Dark 就是深色，能读出来就一定能判
+    let kde = home_file(".config/kdeglobals")
+        .and_then(|text| ini_get(&text, "ColorScheme"))
+        .map(|scheme| {
+            if scheme.contains("dark") {
+                egui::Theme::Dark
+            } else {
+                egui::Theme::Light
+            }
+        });
+    if let Some(theme) = settle(&mut steps, "kdeglobals", kde) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 6) 手动指定的 GTK_THEME=Adwaita:dark
+    let env_theme = std::env::var("GTK_THEME")
+        .ok()
+        .map(|value| value.to_ascii_lowercase())
+        .and_then(|value| {
+            if value.contains("dark") {
+                Some(egui::Theme::Dark)
+            } else {
+                None
+            }
+        });
+    if let Some(theme) = settle(&mut steps, "GTK_THEME", env_theme) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 7) 主题名既不写 dark 也不写 light（比如 Catppuccin-Mocha）：翻主题自己的 CSS 看背景色
+    let by_css = theme_name.as_deref().and_then(theme_by_css);
+    if let Some(theme) = settle(&mut steps, "theme-css", by_css) {
+        trace(&steps);
+        return Some(theme);
+    }
+
+    // 8) gsettings 明确回过 default、主题名也是普通名字：就是 GTK 默认的亮色
+    let by_default = (scheme_answered && theme_name.is_some()).then_some(egui::Theme::Light);
+    settle(&mut steps, "default", by_default);
+    trace(&steps);
+    by_default
 }
