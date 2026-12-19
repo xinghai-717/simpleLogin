@@ -736,7 +736,7 @@ impl AdminState {
             return;
         }
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("授权文件", &["key", "lic", "txt"])
+            .add_filter("证书链", &["lc"])
             .pick_file()
         else {
             return;

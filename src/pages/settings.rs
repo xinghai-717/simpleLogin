@@ -11,6 +11,37 @@ use crate::pages::admin_overlay;
 use crate::theme::AppTheme;
 use crate::widgets::{ToastLevel, ToastManager};
 
+/// 「证书链」展开进度：按真实时间插值，和帧率解耦。
+///
+/// 之前用每帧累加 dt 的写法，reactive 模式下 dt 会被夹到 0.1，
+/// 两步就跳到终点（表现为只有第一次能看到过渡），所以改成记起止时间。
+#[derive(Default)]
+struct ExpandAnim {
+    cur: f32,
+    from: f32,
+    target: f32,
+    started: f64,
+}
+
+impl ExpandAnim {
+    fn step(&mut self, ctx: &egui::Context, open: bool) -> f32 {
+        const DURATION: f32 = 0.18;
+        let target = if open { 1.0 } else { 0.0 };
+        let now = ctx.input(|i| i.time);
+        if (target - self.target).abs() > f32::EPSILON {
+            self.from = self.cur;
+            self.target = target;
+            self.started = now;
+        }
+        let k = (((now - self.started) as f32) / DURATION).clamp(0.0, 1.0);
+        self.cur = self.from + (self.target - self.from) * k;
+        if k < 1.0 {
+            ctx.request_repaint();
+        }
+        self.cur
+    }
+}
+
 /// 高级栏里这一帧发生的操作，等界面画完再统一执行，
 /// 免得在闭包里同时借用 self 和配置
 enum AdvancedAction {
@@ -38,6 +69,8 @@ pub struct SettingsPage {
     auto_update: bool,
     /// 授权信息里「证书链」是否展开，默认收起
     chain_open: bool,
+    /// 证书链展开进度
+    chain_anim: ExpandAnim,
     /// 黑名单没校验成功时的说明
     ban_note: Option<String>,
     /// 黑名单快照（启动与导入后刷新，渲染时不读盘）
@@ -57,6 +90,7 @@ impl SettingsPage {
             auth_url_text: config.auth_url.clone().unwrap_or_default(),
             auto_update: config.auto_update,
             chain_open: false,
+            chain_anim: ExpandAnim::default(),
             ban_note: None,
             ban: simple_login::banlist::cached_any(),
         }
@@ -549,7 +583,13 @@ impl SettingsPage {
                         ui.end_row();
                     });
 
-                chain_section(ui, &claims.chain, &mut self.chain_open, self.ban.as_ref());
+                chain_section(
+                    ui,
+                    &claims.chain,
+                    &mut self.chain_open,
+                    &mut self.chain_anim,
+                    self.ban.as_ref(),
+                );
             }
             LicenseState::Expired(claims) => {
                 let exp = claims.exp.map(license::format_time).unwrap_or_default();
@@ -777,75 +817,255 @@ fn theme_label(t: AppTheme) -> &'static str {
         AppTheme::Dark => "暗色",
     }
 }
-/// 「证书链」折叠：根在上、逐级缩进，被拉黑的证书暗红加删除线
+const CHAIN_ACCENT: egui::Color32 = egui::Color32::from_rgb(52, 152, 219);
+const CHAIN_BANNED: egui::Color32 = egui::Color32::from_rgb(170, 40, 40);
+
+/// 「证书链」折叠：根在上逐级挂下来。
+///
+/// 三角和连接线全用 painter 画，不依赖字体里有 ▾ └─ 这些字形
+/// （以前用字符拼，缺字形的字体上会显示成方块，缩进也歪）。
 fn chain_section(
     ui: &mut egui::Ui,
     chain: &[simple_login::certchain::Cert],
     open: &mut bool,
+    anim: &mut ExpandAnim,
     ban: Option<&simple_login::certchain::BanList>,
 ) {
     if chain.is_empty() {
         return;
     }
 
-    let accent = egui::Color32::from_rgb(52, 152, 219);
-    let arrow_text = if *open { "▾" } else { "▸" };
-    let clicked = ui
+    let accent = CHAIN_ACCENT;
+    let weak = ui.visuals().weak_text_color();
+
+    // 标题行：小三角只在展开着、或鼠标停在标题上时出现；三角中心与
+    // 下面树里的圆点用同一个 x（都是 6），上下一竖列才对得齐
+    let mut arrow_rect: Option<egui::Rect> = None;
+    let resp = ui
         .horizontal(|ui| {
-            let arrow = ui.add(
-                egui::Label::new(egui::RichText::new(arrow_text).color(accent))
+            // 三角列 12 + 间距 2，标题文字从 14 起，和树里「星海」同一个左边界
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let (rect, arrow) =
+                ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::click());
+            arrow_rect = Some(rect);
+            let title = ui.add(
+                egui::Label::new(egui::RichText::new("证书链").color(ui.visuals().text_color()))
+                    .selectable(false)
                     .sense(egui::Sense::click()),
             );
-            let title = ui.add(egui::Label::new("证书链").sense(egui::Sense::click()));
-            arrow.union(title)
+            let count = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("共 {} 张", chain.len()))
+                        .small()
+                        .color(weak),
+                )
+                .selectable(false)
+                .sense(egui::Sense::click()),
+            );
+            arrow.union(title).union(count)
         })
         .inner
-        .clicked();
-    if clicked {
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
         *open = !*open;
     }
-    if !*open {
+    if let Some(rect) = arrow_rect {
+        let c = egui::pos2(rect.left() + 6.0, rect.center().y);
+        let r = 4.5;
+        let points = if *open {
+            vec![
+                egui::pos2(c.x - r, c.y - r * 0.55),
+                egui::pos2(c.x + r, c.y - r * 0.55),
+                egui::pos2(c.x, c.y + r * 0.75),
+            ]
+        } else {
+            vec![
+                egui::pos2(c.x - r * 0.55, c.y - r),
+                egui::pos2(c.x - r * 0.55, c.y + r),
+                egui::pos2(c.x + r * 0.75, c.y),
+            ]
+        };
+        ui.painter()
+            .add(egui::Shape::convex_polygon(points, accent, egui::Stroke::NONE));
+    }
+    // 收起时也必须走到下面：进度要靠 step 一帧帧退回去，
+    // 以前这里直接 return，动画只停在展开那一次
+    // 展开高度用动画过渡：整棵树先算好总高，再按进度裁一段出来，
+    // 内容整体从下往上滑，收起时相反
+    let t = anim.step(ui.ctx(), *open);
+    if t <= 0.001 {
         return;
     }
+    ui.add_space(6.0 * t);
 
-    let banned_color = egui::Color32::from_rgb(170, 40, 40);
-    ui.indent("cert_chain_tree", |ui| {
-        // 链是叶在前根在后，展示要从根开始
-        for (idx, cert) in chain.iter().rev().enumerate() {
-            let prefix = if idx == 0 {
-                String::new()
-            } else {
-                format!("{}└─ ", "   ".repeat(idx - 1))
-            };
-            let name = format!("{}{}", prefix, cert.payload.subject);
+    // 链是叶在前根在后，展示从根开始
+    let root_first: Vec<&simple_login::certchain::Cert> = chain.iter().rev().collect();
+    let row_height = 24.0;
+    let total = root_first.len();
+    let full_height = row_height * total as f32;
+    let width = ui.available_width().max(10.0);
+    let (outer, _) = ui.allocate_exact_size(
+        egui::vec2(width, full_height * t),
+        egui::Sense::hover(),
+    );
+    // 裁剪到展开出来的这块高度，内容按 (1-t) 往上偏移
+    let painter = ui.painter().with_clip_rect(outer);
+    let top = outer.top() - (1.0 - t) * full_height;
+    let line_color = weak.gamma_multiply(0.5);
+    let body_font = egui::TextStyle::Body.resolve(ui.style());
+    let text_color = ui.visuals().text_color();
 
-            match ban.and_then(|list| list.reason_for(cert)) {
-                Some(reason) => {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new(name)
-                                .color(banned_color)
-                                .strikethrough(),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("(已拉黑)原因:{reason}"))
-                                .small()
-                                .color(banned_color),
-                        );
-                    });
-                }
-                None => {
-                    let expire = cert
-                        .payload
-                        .exp
-                        .map(license::format_time)
-                        .unwrap_or_else(|| "永久".to_string());
-                    ui.label(name).on_hover_text(format!(
-                        "{} ｜ {} 到期",
-                        cert.payload.level, expire
-                    ));
-                }
-            }
+    for (depth, cert) in root_first.iter().enumerate() {
+        let is_last = depth + 1 == total;
+        let banned = ban.and_then(|list| list.reason_for(cert));
+        let node_color = if banned.is_some() { CHAIN_BANNED } else { CHAIN_ACCENT };
+
+        let row_rect = egui::Rect::from_min_size(
+            egui::pos2(outer.left(), top + depth as f32 * row_height),
+            egui::vec2(width, row_height),
+        );
+        let mid = row_rect.center().y;
+        let dot = row_rect.left() + 6.0 + depth as f32 * 16.0;
+        let stroke = egui::Stroke::new(1.0, line_color);
+
+        // 子行：从上一行接下来的竖线 + 拐向自己的横线，凑成一个 └
+        if depth > 0 {
+            let x = row_rect.left() + 6.0 + (depth as f32 - 1.0) * 16.0;
+            painter.line_segment([egui::pos2(x, row_rect.top()), egui::pos2(x, mid)], stroke);
+            painter.line_segment([egui::pos2(x, mid), egui::pos2(dot - 4.0, mid)], stroke);
         }
-    });
+        // 自己还有下级时，竖线从圆点往下延到行底
+        if !is_last {
+            painter.line_segment(
+                [egui::pos2(dot, mid), egui::pos2(dot, row_rect.bottom())],
+                stroke,
+            );
+        }
+        painter.circle_filled(egui::pos2(dot, mid), 2.5, node_color);
+
+        chain_row_content(
+            &painter,
+            dot + 8.0,
+            mid,
+            cert,
+            banned,
+            is_last,
+            &body_font,
+            text_color,
+            weak,
+        );
+
+        // 悬停提示按行挂在可见的那一截上，动画时也不会飘到裁剪区外
+        let visible = row_rect.intersect(outer);
+        if visible.height() > 1.0 {
+            let hover = chain_hover(cert, banned);
+            ui.interact(
+                visible,
+                ui.id().with(("cert_chain_row", depth)),
+                egui::Sense::hover(),
+            )
+            .on_hover_text(hover);
+        }
+    }
+}
+
+/// 一行证书的内容：主体 + 直角底色等级标签 + 本次登录 + 到期/拉黑原因。
+///
+/// 全部按同一条中线 mid 画，主体、标签底色、小字才能真的在同一水平线上；
+/// 交给 egui 的横向布局去拼，小字号控件会被按中心线居中，看着就偏下。
+#[allow(clippy::too_many_arguments)]
+fn chain_row_content(
+    painter: &egui::Painter,
+    start_x: f32,
+    mid: f32,
+    cert: &simple_login::certchain::Cert,
+    banned: Option<&str>,
+    is_leaf: bool,
+    body_font: &egui::FontId,
+    text_color: egui::Color32,
+    muted: egui::Color32,
+) {
+    let subject_color = if banned.is_some() { CHAIN_BANNED } else { text_color };
+    let node_color = if banned.is_some() { CHAIN_BANNED } else { CHAIN_ACCENT };
+
+    let subject = painter.layout_no_wrap(cert.payload.subject.clone(), body_font.clone(), subject_color);
+    let subject_width = subject.size().x;
+    painter.galley(egui::pos2(start_x, mid - subject.size().y / 2.0), subject, subject_color);
+    if banned.is_some() {
+        painter.line_segment(
+            [egui::pos2(start_x, mid), egui::pos2(start_x + subject_width, mid)],
+            egui::Stroke::new(1.0, CHAIN_BANNED),
+        );
+    }
+    let mut x = start_x + subject_width + 6.0;
+
+    let level_name = cert
+        .payload
+        .level()
+        .map(|l| l.code().to_string())
+        .unwrap_or_else(|| cert.payload.level.clone());
+    let tag = painter.layout_no_wrap(
+        level_name,
+        egui::FontId::proportional(9.5),
+        node_color,
+    );
+    let tag_size = tag.size();
+    // 底色是个直角矩形：顶边 mid - 6，底边再往下多 1.5px
+    painter.rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(x, mid - 6.0),
+            egui::vec2(tag_size.x, 13.5),
+        ),
+        egui::CornerRadius::ZERO,
+        node_color.gamma_multiply(0.16),
+    );
+    painter.galley(egui::pos2(x, mid - tag_size.y / 2.0), tag, node_color);
+    x += tag_size.x + 8.0;
+
+    if is_leaf {
+        let leaf = painter.layout_no_wrap(
+            "本次登录".to_string(),
+            egui::FontId::proportional(10.5),
+            muted,
+        );
+        let w = leaf.size().x;
+        painter.galley(egui::pos2(x, mid - leaf.size().y / 2.0), leaf, muted);
+        x += w + 8.0;
+    }
+
+    let (tail_text, tail_color) = match banned {
+        Some(reason) => (format!("已拉黑：{reason}"), CHAIN_BANNED),
+        None => match cert.payload.exp {
+            Some(ts) => {
+                let text = license::format_time(ts);
+                (
+                    format!("{} 到期", text.chars().take(10).collect::<String>()),
+                    muted,
+                )
+            }
+            None => ("永久".to_string(), muted),
+        },
+    };
+    let tail = painter.layout_no_wrap(tail_text, egui::FontId::proportional(10.5), tail_color);
+    painter.galley(egui::pos2(x, mid - tail.size().y / 2.0), tail, tail_color);
+}
+
+fn chain_hover(cert: &simple_login::certchain::Cert, banned: Option<&str>) -> String {
+    let level_name = cert
+        .payload
+        .level()
+        .map(|l| l.code().to_string())
+        .unwrap_or_else(|| cert.payload.level.clone());
+    let expire = match cert.payload.exp {
+        Some(ts) => license::format_time(ts),
+        None => "永久".to_string(),
+    };
+    let mut text = format!(
+        "等级：{level_name}\n主体：{}\n签发者：{}\n序列号：{}\n有效期：{expire}",
+        cert.payload.subject, cert.payload.issuer, cert.payload.serial
+    );
+    if let Some(reason) = banned {
+        text.push_str(&format!("\n状态：已拉黑（{reason}）"));
+    }
+    text
 }
