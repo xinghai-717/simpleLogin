@@ -23,9 +23,10 @@ use serde::{Deserialize, Serialize};
 ///
 /// 由 `tools/certchain.py root` 生成，对应 `keys/root.key`。根证书被吊销或泄露时，
 /// 换掉这一行、发新版即可，老版本继续认老根。
-const ROOT_KEYS: &[(&str, &str)] = &[
-    // ("2026b", "<keys/root.pub 的内容>"),
-];
+const ROOT_KEYS: &[(&str, &str)] = &[(
+    "2026b",
+    "aRvAF+/1NzLRhXykwodaNq4gQwE2z1kjHgkdur9uFsE=",
+)];
 
 /// 签发关系：某一级允许签发哪些下级
 const CHILDREN_ROOT: &[CertLevel] = &[CertLevel::Top];
