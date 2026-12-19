@@ -32,8 +32,8 @@ pub const DEFAULT_WINDOW: [f32; 2] = [780.0, 520.0];
 pub const MIN_WINDOW: [f32; 2] = [700.0, 450.0];
 
 pub struct MyApp {
-    /// 托盘
-    tray_app: Arc<TrayApp>,
+    /// 托盘；Linux 上缺 appindicator 之类时可能压根没建起来
+    tray_app: Option<Arc<TrayApp>>,
     /// 窗口是否可见
     is_window_visible: bool,
     /// 本次是开机自启拉起来的，且用户要求缩到托盘
@@ -178,7 +178,7 @@ impl MyApp {
         cc: &eframe::CreationContext,
         fonts: egui::FontDefinitions,
         log_buffer: LogBuffer,
-        tray_app: Arc<TrayApp>,
+        tray_app: Option<Arc<TrayApp>>,
         single_instance: Instance,
     ) -> Self {
         let app_theme = cc.storage
@@ -204,12 +204,18 @@ impl MyApp {
         let client = make_client();
 
         let status = if config.auto_login { "开启" } else { "关闭" };
-        tray_app.auto_login_status_item.set_text(format!("守护状态: {}", status));
+        if let Some(tray) = &tray_app {
+            tray.auto_login_status_item.set_text(format!("守护状态: {}", status));
+        }
 
         // 开机自启 + 用户勾了"最小化到托盘"：这一轮干脆不显示窗口，
         // 只留托盘图标。手动双击启动没有 --autostart，不受影响。
-        let start_minimized =
-            crate::autostart::launched_by_autostart() && config.minimize_on_autostart;
+        // 没有托盘还缩到托盘就等于窗口再也找不回来，这种时候老老实实显示主界面。
+        // Linux 上窗口一旦隐藏 eframe 就不再跑 logic，托盘事件没人处理，同样不能缩。
+        let start_minimized = tray_app.is_some()
+            && cfg!(not(target_os = "linux"))
+            && crate::autostart::launched_by_autostart()
+            && config.minimize_on_autostart;
         if start_minimized {
             tracing::info!("开机自启：本次启动直接缩到托盘");
             // eframe 的首帧会强制显示窗口，先把窗口推到屏幕外，视觉上就没有这一下
@@ -392,6 +398,10 @@ impl MyApp {
 
 impl eframe::App for MyApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Linux 上托盘菜单是 GTK 信号，得在每帧把 GTK 的事件循环推一下，
+        // 否则点了「显示主界面 / 退出」一点反应都没有
+        crate::tray::pump_gtk_events();
+
         // 单实例：另一个进程请求把本窗口激活（用户又双击了一次图标）
         if self.single_instance.take_activation_request() {
             self.is_window_visible = true;
@@ -403,7 +413,9 @@ impl eframe::App for MyApp {
 
         if self.smp_config.auto_login != self.last_auto_login {
             let status = if self.smp_config.auto_login { "开启" } else { "关闭" };
-            self.tray_app.auto_login_status_item.set_text(format!("守护状态: {}", status));
+            if let Some(tray) = &self.tray_app {
+                tray.auto_login_status_item.set_text(format!("守护状态: {}", status));
+            }
             self.last_auto_login = self.smp_config.auto_login;
         }
 
@@ -638,23 +650,41 @@ impl eframe::App for MyApp {
 
         // 检查是否有“关闭窗口”的请求
         if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
-            // 发送 CancelClose，阻止程序退出
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.tray_app.is_none() {
+                // 没有托盘图标就没法从托盘唤回窗口，这时候直接退出，别把窗口藏丢了
+                self.is_quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                // 发送 CancelClose，阻止程序退出
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
 
-            // 隐藏主窗口（实现“最小化到托盘”）
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                #[cfg(target_os = "linux")]
+                {
+                    // Linux 上窗口一旦 Visible(false)，eframe 就不跑 logic 了：
+                    // 托盘菜单的 GTK 信号、MenuEvent 通道都没人消费，从托盘再也唤不回来。
+                    // 所以这里只最小化，任务栏留个条目换托盘能用。
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    // 隐藏主窗口（实现“最小化到托盘”）
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
 
-            // 记录窗口状态为隐藏（供托盘逻辑使用）
-            self.is_window_visible = false;
+                // 记录窗口状态为隐藏（供托盘逻辑使用）
+                self.is_window_visible = false;
+            }
         }
 
         // 处理托盘菜单点击事件
-        if let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == self.tray_app.quit_item.id() {
+        if let Some(tray) = self.tray_app.clone()
+            && let Ok(event) = MenuEvent::receiver().try_recv()
+        {
+            if event.id == tray.quit_item.id() {
                 // 点击了“退出”
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            } else if event.id == self.tray_app.show_item.id() {
+            } else if event.id == tray.show_item.id() {
                 // 点击了“显示主界面”
                 self.is_window_visible = true;
 

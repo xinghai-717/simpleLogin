@@ -62,7 +62,7 @@ fn native_options(renderer: eframe::Renderer, park_offscreen: bool) -> eframe::N
 fn make_app(
     fonts: egui::FontDefinitions,
     log_buffer: logger::LogBuffer,
-    tray_app: Arc<tray::TrayApp>,
+    tray_app: Option<Arc<tray::TrayApp>>,
     single_instance: single_instance::Instance,
 ) -> eframe::AppCreator<'static> {
     Box::new(move |cc| {
@@ -100,9 +100,23 @@ fn main() {
         .or_default()
         .push("Noto Sans SC".to_string());
 
-    let tray_app = Arc::new(
-        tray::TrayApp::new().expect("无法创建系统托盘")
-    );
+    // Linux 上托盘依赖 libayatana-appindicator / GTK，缺了就不该整个程序起不来：
+    // 没托盘顶多少个图标，直接 panic 等于软件打不开
+    let tray_app = match tray::TrayApp::new() {
+        Ok(tray) => Some(Arc::new(tray)),
+        Err(e) => {
+            #[cfg(target_os = "linux")]
+            {
+                tracing::error!("系统托盘创建失败：{e}（多半是缺少 libayatana-appindicator3）");
+                eprintln!("系统托盘创建失败：{e}（多半是缺少 libayatana-appindicator3），将不带托盘继续运行");
+                None
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                panic!("无法创建系统托盘: {e}");
+            }
+        }
+    };
 
     // 虚拟机 / 没有 OpenGL 的环境里，glow 会在 wglCreateContext 阶段硬崩
     // （0xC0000096，catch_unwind 抓不到）：设 SIMPLELOGIN_RENDERER=wgpu 绕开，
@@ -111,8 +125,10 @@ fn main() {
         .map(|v| v.eq_ignore_ascii_case("wgpu"))
         .unwrap_or(false);
 
-    // 开机自启且勾了"最小化到托盘"：窗口先停到屏幕外，别让首帧闪出来
-    let park_offscreen = autostart::launched_by_autostart()
+    // 开机自启且勾了"最小化到托盘"：窗口先停到屏幕外，别让首帧闪出来。
+    // 没有托盘的时候不能这么干，否则窗口再也没法找回来
+    let park_offscreen = tray_app.is_some()
+        && autostart::launched_by_autostart()
         && simple_login::smp::load_config().minimize_on_autostart;
 
     let result = if forced_wgpu {
@@ -125,7 +141,7 @@ fn main() {
     } else {
         let fonts = fonts.clone();
         let log_buffer = log_buffer.clone();
-        let tray_app = Arc::clone(&tray_app);
+        let tray_app = tray_app.clone();
         let single_instance = single_instance.clone();
         fastframe_graphics::Graphics::new("SimpleLogin")
             .run_native(
@@ -134,7 +150,7 @@ fn main() {
                     make_app(
                         fonts.clone(),
                         log_buffer.clone(),
-                        Arc::clone(&tray_app),
+                        tray_app.clone(),
                         single_instance.clone(),
                     )
                 },

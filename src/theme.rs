@@ -9,11 +9,104 @@ pub enum AppTheme {
 }
 
 impl AppTheme {
-    pub fn get_theme(&self,ctx: &egui::Context) -> egui::Theme{
+    pub fn get_theme(&self, ctx: &egui::Context) -> egui::Theme {
         match self {
-            AppTheme::System => ctx.system_theme().unwrap_or(egui::Theme::Light),
+            // winit 在 Linux 上基本拿不到系统主题（返回 None），
+            // 直接 unwrap_or(Light) 会让「跟随系统」永远停在浅色
+            AppTheme::System => ctx
+                .system_theme()
+                .or_else(system_theme_fallback)
+                .unwrap_or(egui::Theme::Light),
             AppTheme::Light => egui::Theme::Light,
             AppTheme::Dark => egui::Theme::Dark,
         }
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn system_theme_fallback() -> Option<egui::Theme> {
+    None
+}
+
+/// Linux 上自己去问桌面环境，问出来的结果缓存几秒，
+/// 既不用每帧 fork 子进程，用户切了主题也能在一个 TTL 内跟上。
+#[cfg(target_os = "linux")]
+fn system_theme_fallback() -> Option<egui::Theme> {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    const TTL: Duration = Duration::from_secs(3);
+    static CACHE: Mutex<Option<(Instant, Option<egui::Theme>)>> = Mutex::new(None);
+
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, theme)) = *cache {
+        if at.elapsed() < TTL {
+            return theme;
+        }
+    }
+    let theme = query_linux_theme();
+    *cache = Some((Instant::now(), theme));
+    theme
+}
+
+#[cfg(target_os = "linux")]
+fn query_linux_theme() -> Option<egui::Theme> {
+    fn gsettings(args: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("gsettings")
+            .args(args)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        Some(String::from_utf8_lossy(&out.stdout).to_ascii_lowercase())
+    }
+
+    // GNOME 42+ 的官方开关
+    if let Some(scheme) = gsettings(&["get", "org.gnome.desktop.interface", "color-scheme"]) {
+        if scheme.contains("prefer-dark") {
+            return Some(egui::Theme::Dark);
+        }
+        if scheme.contains("prefer-light") {
+            return Some(egui::Theme::Light);
+        }
+    }
+
+    // 老一点的桌面只给了主题名，比如 Adwaita-dark
+    if let Some(name) = gsettings(&["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+        if name.contains("dark") {
+            return Some(egui::Theme::Dark);
+        }
+        if name.contains("light") {
+            return Some(egui::Theme::Light);
+        }
+    }
+
+    // KDE：配色方案名里带 Dark 就是深色
+    if let Some(home) = std::env::var_os("HOME") {
+        let path = std::path::Path::new(&home).join(".config/kdeglobals");
+        if let Ok(text) = std::fs::read_to_string(path) {
+            for line in text.lines() {
+                let line = line.trim();
+                if let Some(scheme) = line.strip_prefix("ColorScheme=") {
+                    let scheme = scheme.to_ascii_lowercase();
+                    if scheme.contains("dark") {
+                        return Some(egui::Theme::Dark);
+                    }
+                    if !scheme.is_empty() {
+                        return Some(egui::Theme::Light);
+                    }
+                }
+            }
+        }
+    }
+
+    // 手动指定的 GTK_THEME=Adwaita:dark 也算
+    if let Ok(theme) = std::env::var("GTK_THEME") {
+        if theme.to_ascii_lowercase().contains("dark") {
+            return Some(egui::Theme::Dark);
+        }
+    }
+
+    None
 }
