@@ -185,6 +185,10 @@ pub fn parse_chain(text: &str) -> Result<Vec<Cert>, String> {
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
         }
+        // 第一行可能是防跳级绑定行，它不是证书
+        if is_bind_line(trimmed) {
+            continue;
+        }
         certs.push(parse_one(trimmed)?);
     }
     if certs.is_empty() {
@@ -210,6 +214,108 @@ fn verify_sig(pub_b64: &str, body: &[u8], sig: &[u8]) -> Result<(), String> {
         .map_err(|_| "签名长度不对（应为 64 字节）".to_string())?;
     key.verify(body, &Signature::from_bytes(&array))
         .map_err(|_| "签名验证失败，证书可能被改过".to_string())
+}
+
+/// 防跳级绑定行：签在 `SimpleLogin-Bind:v2:<kid>:<叶序列号>:<整条链的序列号>`
+const BIND_PREFIX: &str = "SimpleLogin-Bind:v2:";
+
+/// 一行绑定行。用叶证书的私钥签，所以只有真正的叶证书持有者能生成
+#[derive(Debug, Clone)]
+pub struct ChainBind {
+    pub kid: String,
+    pub leaf: String,
+    pub serials: String,
+    pub sig: Vec<u8>,
+}
+
+/// 这一行的载荷里 `type` 是不是 `bind`
+fn is_bind_line(line: &str) -> bool {
+    let Some((payload_b64, _)) = line.split_once('.') else {
+        return false;
+    };
+    let Ok(body) = STANDARD.decode(payload_b64.trim()) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&body) else {
+        return false;
+    };
+    value.get("type").and_then(|t| t.as_str()) == Some("bind")
+}
+
+/// 取出授权文本的第一条有效行，若它是绑定行就解析出来
+pub fn parse_bind(text: &str) -> Result<Option<ChainBind>, String> {
+    let Some(line) = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+    else {
+        return Ok(None);
+    };
+    if !is_bind_line(line) {
+        return Ok(None);
+    }
+
+    let (payload_b64, sig_b64) = line
+        .split_once('.')
+        .ok_or_else(|| "绑定行格式不对，应为 <载荷>.<签名>".to_string())?;
+    let body = STANDARD
+        .decode(payload_b64.trim())
+        .map_err(|_| "绑定行载荷不是合法的 base64".to_string())?;
+    let sig = STANDARD
+        .decode(sig_b64.trim())
+        .map_err(|_| "绑定行签名不是合法的 base64".to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&body).map_err(|e| format!("绑定行载荷解析失败: {e}"))?;
+
+    let field = |name: &str| -> String {
+        value
+            .get(name)
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(Some(ChainBind {
+        kid: field("kid"),
+        leaf: field("leaf"),
+        serials: field("serials"),
+        sig,
+    }))
+}
+
+/// 校验绑定行与这条链是否互相吻合
+///
+/// 拦截的是「把 .lc 最上面那张证书删掉，直接把上级的链当自己的用」这种提权：
+/// 删掉叶证书后文件里没有能验过的绑定行（签名要用叶私钥，攻击者拿不到）。
+pub fn verify_bind(bind: &ChainBind, certs: &[Cert]) -> Result<(), String> {
+    let leaf = certs
+        .first()
+        .ok_or_else(|| "没有找到任何证书".to_string())?;
+
+    if bind.kid != leaf.payload.kid {
+        return Err(format!(
+            "绑定行的证书编号是 {}，本软件只认 {}",
+            bind.kid, leaf.payload.kid
+        ));
+    }
+    if bind.leaf != leaf.payload.serial {
+        return Err(format!(
+            "绑定行声明的叶证书是 {}，但文件第一张是 {}（文件被裁剪过？）",
+            bind.leaf, leaf.payload.serial
+        ));
+    }
+
+    let serials = certs
+        .iter()
+        .map(|c| c.payload.serial.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    if bind.serials != serials {
+        return Err("绑定行记录的证书顺序与文件内容不一致（文件被改过？）".to_string());
+    }
+
+    let message = format!("{BIND_PREFIX}{}:{}:{}", bind.kid, bind.leaf, bind.serials);
+    verify_sig(&leaf.payload.pubkey, message.as_bytes(), &bind.sig)
+        .map_err(|_| "绑定行签名校验失败：只有叶证书的私钥才能生成这一行".to_string())
 }
 
 /// 按内置根公钥校验整条链

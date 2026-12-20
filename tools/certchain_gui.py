@@ -360,6 +360,15 @@ class ChainWindow(QWidget):
         try:
             certs = cc.read_chain(path)
             cc.verify_chain(certs)
+            # 客户端现在强制要求这一行：没有它，删掉第一张证书就能冒充上级
+            bind = cc.read_bind(path)
+            if bind is None:
+                raise cc.ChainError(
+                    "缺少防跳级绑定行（旧格式），客户端会拒绝导入。\n"
+                    "用叶证书私钥补一行：python tools/certchain.py rebind "
+                    f"--chain {path} --key <叶私钥>"
+                )
+            cc.verify_bind(bind, certs)
         except Exception as exc:  # noqa: BLE001
             self.verify_out.setPlainText(f"校验失败：{exc}")
             return

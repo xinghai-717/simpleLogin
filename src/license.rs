@@ -293,6 +293,15 @@ fn verify_chain_text(text: &str) -> Result<License, String> {
     let chain = certchain::parse_chain(text)?;
     certchain::verify_chain(&chain)?;
 
+    // 防跳级：没有绑定行、或绑定行与这份文件对不上，一律当无效。
+    // 否则把最上面那张证书删掉，剩下的就是上级的合法链，等于直接提权
+    let bind = certchain::parse_bind(text)?.ok_or_else(|| {
+        "这份授权缺少防跳级绑定行（旧格式）：把第一行那张证书删掉就能冒充上级。\
+         请让管理员用 `python tools/certchain.py rebind --chain <文件> --key <你的私钥>` 重新导出一份"
+            .to_string()
+    })?;
+    certchain::verify_bind(&bind, &chain)?;
+
     let leaf = chain
         .first()
         .ok_or_else(|| "没有找到任何证书".to_string())?;

@@ -157,6 +157,77 @@ def seal(payload: dict, seed: bytes) -> str:
     return f"{b64e(body)}.{b64e(lg.sign(seed, body))}"
 
 
+BIND_PREFIX = "SimpleLogin-Bind:v2:"
+
+
+def bind_message(kid: str, leaf: str, serials: str) -> bytes:
+    """绑定行签名的原文：证书编号 + 叶证书 serial + 整条链的 serial 顺序"""
+    return f"{BIND_PREFIX}{kid}:{leaf}:{serials}".encode()
+
+
+def make_bind(seed: bytes, kid: str, leaf: str, serials: str) -> str:
+    """生成防跳级绑定行，必须用*叶证书*的私钥签"""
+    payload = {
+        "v": 2,
+        "type": "bind",
+        "kid": kid,
+        "iat": int(time.time()),
+        "leaf": leaf,
+        "serials": serials,
+    }
+    body = canonical(payload)
+    return f"{b64e(body)}.{b64e(lg.sign(seed, bind_message(kid, leaf, serials)))}"
+
+
+def parse_bind_line(line: str) -> dict | None:
+    """把一行解析成绑定行；不是绑定行（普通证书/垃圾行）就返回 None"""
+    text = line.strip()
+    if not text or text.startswith("#") or "." not in text:
+        return None
+    try:
+        payload_b64, sig_b64 = text.split(".", 1)
+        body = b64d(payload_b64)
+        sig = b64d(sig_b64)
+        payload = json.loads(body.decode("utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+    if payload.get("type") != "bind":
+        return None
+    return {"payload": payload, "body": body, "sig": sig}
+
+
+def read_bind(path: Path) -> dict | None:
+    """读文件第一条有效行，是绑定行就返回它"""
+    if not path.exists():
+        return None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip() and not line.strip().startswith("#"):
+            return parse_bind_line(line)
+    return None
+
+
+def chain_serials(certs: list[dict]) -> str:
+    return ",".join(c["payload"]["serial"] for c in certs)
+
+
+def verify_bind(bind: dict, certs: list[dict]) -> None:
+    """绑定行必须：叶编号对得上、整条链的顺序对得上、签名能用叶证书公钥验"""
+    payload = bind["payload"]
+    leaf = certs[0]["payload"]
+    if payload.get("kid") != KEY_ID:
+        raise ChainError(f"绑定行的证书编号是 {payload.get('kid')}，本工具只认 {KEY_ID}")
+    if payload.get("leaf") != leaf["serial"]:
+        raise ChainError(
+            f"绑定行声明的叶证书是 {payload.get('leaf')}，"
+            f"但文件第一张是 {leaf['serial']}（链被裁剪过？）"
+        )
+    if payload.get("serials") != chain_serials(certs):
+        raise ChainError("绑定行记录的证书顺序与文件内容不一致（链被改过？）")
+    msg = bind_message(KEY_ID, leaf["serial"], chain_serials(certs))
+    if not lg.verify(b64d(leaf["pubkey"]), msg, bind["sig"]):
+        raise ChainError("绑定行签名校验失败：只有叶证书的私钥才能生成这一行")
+
+
 def parse_cert(line: str) -> dict:
     """拆一行证书，返回 {'payload','sig','body'}"""
     text = line.strip()
@@ -189,6 +260,8 @@ def read_chain(path: Path) -> list[dict]:
         for ln in path.read_text(encoding="utf-8").splitlines()
         if ln.strip() and not ln.strip().startswith("#")
     ]
+    # 第一行可能是防跳级绑定行，它不是证书
+    lines = [ln for ln in lines if parse_bind_line(ln) is None]
     if not lines:
         raise ChainError(f"{path} 里没有证书")
     return [parse_cert(ln) for ln in lines]
@@ -510,7 +583,9 @@ def cmd_root(args) -> int:
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(cert + "\n", encoding="utf-8")
+    # 根证书自己绑自己：文件被裁剪时（删掉第一行）也能发现
+    bind = make_bind(seed, KEY_ID, payload["serial"], payload["serial"])
+    out.write_text("\n".join([bind, cert]) + "\n", encoding="utf-8")
     write_key(Path(args.key), seed)
     if args.pub_out:
         pub_path = Path(args.pub_out)
@@ -594,7 +669,11 @@ def cmd_issue(args) -> int:
     lines = [cert] + [c["text"] for c in parent_chain]
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    # 第一行是防跳级绑定行：用本级的私钥签「叶编号 + 整条链的编号顺序」，
+    # 别人把最上面这张证书删掉，链就变成上级的链，但缺一行签得动的绑定行
+    serials = ",".join([payload["serial"]] + [c["payload"]["serial"] for c in parent_chain])
+    bind = make_bind(child_seed, KEY_ID, payload["serial"], serials)
+    out.write_text("\n".join([bind] + lines) + "\n", encoding="utf-8")
 
     # 签完再自检一遍，别把坏链发出去
     verify_chain(read_chain(out))
@@ -607,6 +686,27 @@ def cmd_issue(args) -> int:
         print(f"  私钥:   {args.key}   <- 只有本级持有者能拿到")
     print(f"  serial: {payload['serial']}")
     print(f"  有效期至: {fmt_time(payload.get('exp'))}")
+    return 0
+
+
+def cmd_rebind(args) -> int:
+    """给旧 .lc 补一行防跳级绑定行（要叶证书私钥）"""
+    path = Path(args.chain)
+    certs = read_chain(path)
+    verify_chain(certs)
+    seed = load_seed_file(Path(args.key))
+    leaf = certs[0]["payload"]
+    if lg.public_key_from_seed(seed) != b64d(leaf["pubkey"]):
+        raise SystemExit("--key 与文件第一张证书的公钥不匹配，选错私钥了")
+
+    bind = make_bind(seed, leaf["kid"], leaf["serial"], chain_serials(certs))
+    path.write_text(
+        "\n".join([bind] + [c["text"] for c in certs]) + "\n", encoding="utf-8"
+    )
+    verify_bind(read_bind(path), read_chain(path))
+    print(f"已写入防跳级绑定行：{path}")
+    print(f"  叶证书: {leaf['subject']}（{leaf['serial']}）")
+    print(f"  链长度: {len(certs)} 级")
     return 0
 
 
@@ -631,8 +731,16 @@ def cmd_hwid(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    certs = read_chain(Path(args.chain))
+    path = Path(args.chain)
+    certs = read_chain(path)
     verify_chain(certs)
+    bind = read_bind(path)
+    if bind is None:
+        raise SystemExit(
+            "缺少防跳级绑定行：这份 .lc 是旧格式，把第一行那张证书删掉就能冒充上级。\n"
+            f"用叶证书私钥补一行：python tools/certchain.py rebind --chain {path} --key <叶私钥>"
+        )
+    verify_bind(bind, certs)
     banned = fetch_ban(args.ban_url) if args.ban else {}
     print(f"链校验通过，共 {len(certs)} 级：")
     print_chain(certs, banned)
@@ -689,6 +797,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--hwid-url", default=None,
         help="签发白名单地址，默认用环境变量 SIMPLELOGIN_HWID_URL 或内置云端地址",
     )
+
+    p_rebind = sub.add_parser("rebind", help="给旧 .lc 补防跳级绑定行")
+    p_rebind.add_argument("--chain", required=True, help="要修的 .lc 文件（原地重写）")
+    p_rebind.add_argument("--key", required=True, help="该文件第一张证书对应的私钥")
+    p_rebind.set_defaults(func=cmd_rebind)
 
     p_hwid = sub.add_parser("hwid", help="打印本机 HWID，并检查是否在签发白名单里")
     p_hwid.add_argument("--hwid-url", default=None, help="白名单地址，默认用云端地址")
