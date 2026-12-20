@@ -195,11 +195,31 @@ async function proxyExe(request, env) {
     return new Response('File not found on GitHub', { status: file.status });
   }
 
+  // HEAD 不能照抄上游的整套响应头：GitHub 那边会带 content-encoding 之类的
+  // 编码头，配 null body 会被 Workers 判成非法响应，直接 500
+  if (request.method === 'HEAD') {
+    const head = new Headers();
+    for (const name of [
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'content-type',
+      'etag',
+      'last-modified'
+    ]) {
+      const value = file.headers.get(name);
+      if (value) head.set(name, value);
+    }
+    head.set('Access-Control-Allow-Origin', '*');
+    head.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
+    return new Response(null, { status: file.status, headers: head });
+  }
+
   const outHeaders = new Headers(file.headers);
   outHeaders.set('Access-Control-Allow-Origin', '*');
   outHeaders.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
 
-  return new Response(request.method === 'HEAD' ? null : file.body, {
+  return new Response(file.body, {
     status: file.status,
     statusText: file.statusText,
     headers: outHeaders
