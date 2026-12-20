@@ -653,7 +653,8 @@ impl eframe::App for MyApp {
 
         // 勾了「最小化到托盘」时，点最小化就把窗口藏进托盘（#28）。
         // 只在最小化那一刻处理一次，恢复显示后 last_minimized 会跟着复位。
-        let minimized_now = ctx.input(|i| i.viewport().minimized);
+        // 窗口被平台接管、拿不到状态时是 None，按「没最小化」处理
+        let minimized_now = ctx.input(|i| i.viewport().minimized).unwrap_or(false);
         if minimized_now && !self.last_minimized && self.smp_config.minimize_to_tray {
             if self.tray_app.is_some() {
                 #[cfg(not(target_os = "linux"))]
