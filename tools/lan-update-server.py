@@ -688,34 +688,62 @@ def set_autostart(enabled: bool) -> None:
 
 # ---------------------------------------------------------------- 托盘
 
-try:  # 没装 pystray 就只当没有托盘
+try:  # 没装 pystray 就只当没有托盘，但 PIL 还能用来做窗口图标
     import pystray
-    from PIL import Image
 except ImportError:  # pragma: no cover
     pystray = None
+
+try:
+    from PIL import Image, ImageDraw, ImageTk
+except ImportError:  # pragma: no cover
     Image = None
+    ImageDraw = None
+    ImageTk = None
 
 
-def load_tray_image():
-    """优先用仓库里的图标，找不到就画一块蓝色方块"""
+def build_default_icon(size: int = 64):
+    """没有图标文件时自己画一个：蓝色圆角块 + 白色下载箭头（不依赖字体）"""
+    if Image is None or ImageDraw is None:
+        return None
+    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle([1, 1, size - 2, size - 2], radius=int(size * 0.22),
+                           fill=(0, 122, 204, 255))
+    cx = size / 2
+    draw.line([(cx, size * 0.24), (cx, size * 0.56)], fill=(255, 255, 255, 255),
+              width=max(2, size // 12))
+    draw.polygon([(cx - size * 0.15, size * 0.50), (cx + size * 0.15, size * 0.50),
+                  (cx, size * 0.70)], fill=(255, 255, 255, 255))
+    draw.rounded_rectangle([size * 0.26, size * 0.76, size * 0.74, size * 0.85],
+                           radius=max(1, size // 40), fill=(255, 255, 255, 255))
+    return image
+
+
+def load_tray_image(icon_path: str | None = None):
+    """图标优先级：--icon 指定 > 仓库 assets > 现场画一个，保证托盘点开有东西"""
     if Image is None:
         return None
+    candidates: list[Path] = []
+    if icon_path:
+        candidates.append(Path(icon_path).expanduser())
     here = Path(__file__).resolve().parent
-    for name in ("../assets/app.png", "../assets/app.ico"):
-        icon = (here / name).resolve()
-        if icon.exists():
-            try:
-                return Image.open(icon).convert("RGBA")
-            except OSError:
-                continue
-    return Image.new("RGBA", (64, 64), (0, 120, 215, 255))
+    for base in (here, here.parent, Path.cwd()):
+        for name in ("assets/app.png", "assets/app.ico", "app.png", "app.ico"):
+            candidates.append(base / name)
+    for path in candidates:
+        try:
+            if path.is_file():
+                return Image.open(path).convert("RGBA")
+        except (OSError, ValueError):
+            continue
+    return build_default_icon()
 
 
 # ---------------------------------------------------------------- GUI
 
 class App:
     def __init__(self, mirror: Mirror, port: int, public_host: str, interval: int,
-                 start_hidden: bool):
+                 start_hidden: bool, icon_path: str | None = None):
         import tkinter as tk
         from tkinter import ttk
 
@@ -725,11 +753,16 @@ class App:
         self.public_host = public_host
         self.interval = interval
         self.icon = None
+        self.icon_path = icon_path
+        self._tray_started = 0.0
+        self._tray_checked = False
+        self._tk_icon = None
         self._exiting = False
 
         self.root = tk.Tk()
         self.root.title("SimpleLogin 局域网更新镜像")
         self.root.geometry("560x420")
+        self._apply_window_icon()
         self.root.minsize(520, 380)
 
         font = ("Microsoft YaHei UI", 10) if os.name == "nt" else ("Noto Sans SC", 10)
@@ -831,11 +864,28 @@ class App:
 
     # ---- 托盘
 
+    def _apply_window_icon(self) -> None:
+        """窗口左上角也用同一张图标，别是 tk 默认的羽毛"""
+        if Image is None or ImageTk is None:
+            return
+        try:
+            image = load_tray_image(self.icon_path)
+            if image is None:
+                return
+            self._tk_icon = ImageTk.PhotoImage(image)
+            self.root.iconphoto(True, self._tk_icon)
+        except Exception:  # noqa: BLE001 窗口图标失败无所谓
+            pass
+
     def _setup_tray(self) -> None:
         if pystray is None:
-            self._append_log("没装 pystray，托盘不可用（pip install pystray pillow）")
+            self._append_log("没装 pystray/pillow，托盘不可用：pip install pystray pillow")
+            self._append_log("（没有托盘时，关窗口＝直接退出）")
             return
-        image = load_tray_image()
+        image = load_tray_image(self.icon_path)
+        if image is None:
+            self._append_log("图标加载失败（缺 pillow？），托盘不可用：pip install pystray pillow")
+            return
         menu = pystray.Menu(
             pystray.MenuItem("显示窗口", lambda *_: self.root.after(0, self.show), default=True),
             pystray.MenuItem("立即检查", lambda *_: self.root.after(0, self.mirror.trigger)),
@@ -843,10 +893,28 @@ class App:
             pystray.MenuItem("退出", lambda *_: self.root.after(0, self.quit)),
         )
         self.icon = pystray.Icon(APP_NAME, image, "SimpleLogin 局域网镜像", menu)
-        threading.Thread(target=self.icon.run, daemon=True).start()
+        self._tray_started = time.time()
+
+        def runner() -> None:
+            # 托盘跑后台线程，挂了也不能把整个程序带走
+            try:
+                self.icon.run()
+            except Exception as exc:  # noqa: BLE001
+                log.error("托盘线程异常退出：%s", exc)
+                try:
+                    self.root.after(0, self._on_tray_dead, str(exc))
+                except Exception:  # noqa: BLE001 主窗口已销毁就只记日志
+                    pass
+
+        threading.Thread(target=runner, daemon=True, name="tray").start()
+
+    def _on_tray_dead(self, reason: str) -> None:
+        self.icon = None
+        self._append_log(f"托盘没起来（{reason}），已改成关窗口直接退出")
 
     def hide(self) -> None:
         if self.icon is None:
+            self._append_log("托盘不可用，窗口保持显示")
             return
         self.root.withdraw()
 
@@ -898,6 +966,20 @@ class App:
         if snap["last_error"]:
             self.lbl_status.configure(text=f"状态：出错（{snap['last_error']}）")
 
+        # 托盘启动 1.5 秒后确认图标真的进了系统托盘；
+        # 没出现就把窗口留在屏幕上，免得缩进去以后再也找不到
+        if (self.icon is not None and self._tray_started and not self._tray_checked
+                and time.time() - self._tray_started > 1.5):
+            self._tray_checked = True
+            if getattr(self.icon, "visible", True) is False:
+                log.error("托盘图标没有出现在系统托盘区域，改用无托盘模式")
+                self._append_log("托盘图标没出现，已改成关窗口直接退出")
+                try:
+                    self.icon.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                self.icon = None
+
         # 把后台线程写进来的日志刷到窗口里（行里已经带时间戳了）
         while True:
             try:
@@ -924,6 +1006,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--data-dir", default=None, help="本地缓存目录，默认在用户数据目录下")
     parser.add_argument("--public-host", default=None, help="对外地址里用的 IP，默认自动探测局域网 IP")
     parser.add_argument("--tray", action="store_true", help="启动后直接缩到托盘（自启动用）")
+    parser.add_argument("--icon", default=None, help="托盘图标 png/ico 路径，默认找仓库 assets，再不行内置绘制")
     return parser.parse_args(argv)
 
 
@@ -953,7 +1036,7 @@ def main(argv: list[str] | None = None) -> int:
         target=mirror.run_forever, args=(args.interval,), name="scheduler", daemon=True
     ).start()
 
-    app = App(mirror, args.port, args.public_host, args.interval, args.tray)
+    app = App(mirror, args.port, args.public_host, args.interval, args.tray, args.icon)
     try:
         app.run()
     finally:
