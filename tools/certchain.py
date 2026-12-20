@@ -45,6 +45,20 @@ L3 签发 L2 会把签发权往下传，所以这一步必须在被授权的电�
 「请在授权的电脑上签发」；白名单拉不到也按未授权处理。
 TOP 直签 L2、L2 签 L1 都不走这一步。
 
+误删了某个 .lc 但私钥还在时，可以拿私钥重建那张证书（公钥不变）：
+
+    # 丢的是中间某一级：--reuse-key 用原私钥，--serial 填原编号（见下面说明）
+    python tools/certchain.py issue --parent keys/top.lc --parent-key keys/top.key \
+        --level l3 --subject 星海 --out keys/bobo.lc --reuse-key keys/bobo.key \
+        --serial <原编号>
+
+    # 丢的是根证书：用原 root.key 重建，客户端内置的 root.pub 仍然认
+    python tools/certchain.py root --seed-file keys/root.key --out keys/root.lc \
+        --key keys/root.key --pub-out keys/root.pub --serial <原编号>
+
+原编号怎么找：任一张下级证书里 `issuer_serial` 就是上级的 serial；
+`python tools/certchain.py verify keys/下级.lc` 会把它打印出来。
+
 私钥文件是 base64 的 32 字节种子，别提交、别走聊天工具；`keys/*.key` 已被
 .gitignore 忽略。
 """
@@ -458,12 +472,12 @@ def parse_level_arg(text: str) -> str:
 
 def base_payload(level: str, subject: str, issuer: str, pubkey: str,
                  issuer_serial: str | None, days: int | None, note: str,
-                 max_depth: int | None) -> dict:
+                 max_depth: int | None, serial: str | None = None) -> dict:
     now = int(time.time())
     payload = {
         "v": 2,
         "kid": KEY_ID,
-        "serial": new_serial(),
+        "serial": serial or new_serial(),
         "subject": subject,
         "issuer": issuer,
         "issuer_serial": issuer_serial,
@@ -479,12 +493,18 @@ def base_payload(level: str, subject: str, issuer: str, pubkey: str,
 
 
 def cmd_root(args) -> int:
-    seed = os.urandom(32)
+    # 误删了 root.lc 又没备份时，用原来的 root.key 重建：公钥不变，
+    # 客户端内置的 root.pub 仍然认，整条链还能接上
+    if getattr(args, "seed_file", None):
+        seed = load_seed_file(Path(args.seed_file))
+        print(f"[提示] 复用已有根私钥 {args.seed_file}，公钥保持不变")
+    else:
+        seed = os.urandom(32)
     pubkey = lg.public_key_from_seed(seed)
     payload = base_payload(
         "ROOT", args.subject, args.subject, b64e(pubkey),
         issuer_serial=None, days=args.days, note=args.note,
-        max_depth=args.max_depth,
+        max_depth=args.max_depth, serial=getattr(args, "serial", None),
     )
     cert = seal(payload, seed)
 
@@ -520,6 +540,8 @@ def load_seed_file(path: Path) -> bytes:
 
 
 def cmd_issue(args) -> int:
+    if not getattr(args, "reuse_key", None) and not args.key:
+        raise SystemExit("--key 和 --reuse-key 至少给一个：新签给 --key，重建给 --reuse-key")
     parent_chain = read_chain(Path(args.parent))
     verify_chain(parent_chain)
     parent = parent_chain[0]["payload"]
@@ -539,7 +561,13 @@ def cmd_issue(args) -> int:
     if parent["level"] == "L3" and level == "L2":
         require_authorized_machine(getattr(args, "hwid_url", None))
 
-    child_seed = os.urandom(32)
+    reuse_key = getattr(args, "reuse_key", None)
+    if reuse_key:
+        # 复用本级原私钥：公钥不变，已经发出去的下级证书还能通过验签
+        child_seed = load_seed_file(Path(reuse_key))
+        print(f"[提示] 复用已有私钥 {reuse_key}，本级公钥保持不变")
+    else:
+        child_seed = os.urandom(32)
     child_pub = lg.public_key_from_seed(child_seed)
 
     # 剩余层数递减；父证书不限就不限
@@ -548,7 +576,7 @@ def cmd_issue(args) -> int:
     payload = base_payload(
         level, args.subject, parent["subject"], b64e(child_pub),
         issuer_serial=parent["serial"], days=args.days, note=args.note,
-        max_depth=max_depth,
+        max_depth=max_depth, serial=getattr(args, "serial", None),
     )
     if parent.get("exp") is not None:
         if payload.get("exp") is None or payload["exp"] > parent["exp"]:
@@ -557,7 +585,10 @@ def cmd_issue(args) -> int:
 
     # 用父私钥签子证书；child_seed 只留给子证书自己以后签下一级
     cert = seal(payload, seed)
-    write_key(Path(args.key), child_seed)
+    if reuse_key:
+        print("[提示] 私钥沿用原文件，未生成新的 --key")
+    elif args.key:
+        write_key(Path(args.key), child_seed)
 
     # 子链 = 新证书 + 父链原有内容（叶在前、根在后）
     lines = [cert] + [c["text"] for c in parent_chain]
@@ -570,7 +601,10 @@ def cmd_issue(args) -> int:
 
     print(f"已签发 {level} 证书")
     print(f"  证书链: {out}（{len(lines)} 级）")
-    print(f"  私钥:   {args.key}   <- 只有本级持有者能拿到")
+    if reuse_key:
+        print(f"  私钥:   {reuse_key}（沿用）")
+    else:
+        print(f"  私钥:   {args.key}   <- 只有本级持有者能拿到")
     print(f"  serial: {payload['serial']}")
     print(f"  有效期至: {fmt_time(payload.get('exp'))}")
     return 0
@@ -627,6 +661,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_root.add_argument("--out", default="keys/root.lc", help="证书输出路径")
     p_root.add_argument("--key", default="keys/root.key", help="私钥输出路径")
     p_root.add_argument("--pub-out", default="keys/root.pub", help="公钥输出路径（内置到客户端）")
+    p_root.add_argument(
+        "--seed-file", default=None,
+        help="用已有的 root.key 重建根证书（公钥不变；误删 root.lc 时用）",
+    )
+    p_root.add_argument("--serial", default=None, help="手工指定序列号（重建时保持一致）")
     p_root.set_defaults(func=cmd_root)
 
     p_issue = sub.add_parser("issue", help="用现有证书签发下一级")
@@ -637,7 +676,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_issue.add_argument("--days", type=int, default=None, help="有效期天数，省略为永久")
     p_issue.add_argument("--note", default="", help="授权信息")
     p_issue.add_argument("--out", required=True, help="子证书链输出路径")
-    p_issue.add_argument("--key", required=True, help="子证书私钥输出路径")
+    p_issue.add_argument("--key", default=None, help="子证书私钥输出路径")
+    p_issue.add_argument(
+        "--reuse-key", default=None,
+        help="复用本级原私钥重建证书（公钥不变；误删 .lc 时配合 --serial 使用）",
+    )
+    p_issue.add_argument(
+        "--serial", default=None,
+        help="手工指定序列号：填原编号，已发出的下级证书就不用重签",
+    )
     p_issue.add_argument(
         "--hwid-url", default=None,
         help="签发白名单地址，默认用环境变量 SIMPLELOGIN_HWID_URL 或内置云端地址",
