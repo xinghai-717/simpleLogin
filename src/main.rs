@@ -95,6 +95,15 @@ fn main() {
         boot_config.debug_mode,
         license_state.debug_unlocked() && banned_license.is_none(),
     );
+    // 调试模式的开关只给 L3-Owner：L2/L1 即使有调试授权也改不了
+    simple_login::mode::set_owner(
+        banned_license.is_none()
+            && matches!(
+                &license_state,
+                simple_login::license::LicenseState::Valid(c)
+                    if c.level() == simple_login::license::Level::L3Owner
+            ),
+    );
 
     let _guard = logger::init_logging(log_buffer.clone());
     // 上次要是更新到一半被杀掉，程序目录里会留着 .shipup.tmp，开机顺手清掉

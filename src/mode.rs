@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static DEBUG: AtomicBool = AtomicBool::new(false);
 /// 是否持有有效的调试授权
 static LICENSED: AtomicBool = AtomicBool::new(false);
+/// 是否持有 L3-Owner 授权：只有它能在界面上改调试模式
+static OWNER: AtomicBool = AtomicBool::new(false);
 
 /// 编译期默认值：debug 构建为 true，release 构建为 false
 pub fn build_is_debug() -> bool {
@@ -52,9 +54,22 @@ pub fn set_licensed(licensed: bool) {
     LICENSED.store(licensed, Ordering::Relaxed);
 }
 
+/// 记录当前授权是不是 L3-Owner
+pub fn set_owner(owner: bool) {
+    OWNER.store(owner, Ordering::Relaxed);
+}
+
+/// 当前是否持有 L3-Owner 授权（调试模式的开关只认它）
+pub fn is_owner() -> bool {
+    OWNER.load(Ordering::Relaxed)
+}
+
 /// 切换模式，返回是否切换成功（不是返回当前值：关掉调试也是成功的一种）
+///
+/// 打开调试模式要求「有调试授权」且「授权是 L3-Owner」；关闭不设门槛，
+/// 免得调试包在非 L3 环境下开着的调试关不掉。
 pub fn set_debug(on: bool) -> bool {
-    if on && !can_switch() {
+    if on && (!can_switch() || !is_owner()) {
         return false;
     }
     DEBUG.store(on, Ordering::Relaxed);

@@ -641,11 +641,27 @@ impl SettingsPage {
                 .weak(),
         );
 
+        // 调试模式的开与关都只给 L3-Owner：L2/L1 连勾选框都不给碰
+        let can_toggle_debug = can_switch && is_l3;
         let toggle = ui
-            .add_enabled(can_switch, egui::Checkbox::new(&mut want_debug, "启用调试模式"))
-            .on_hover_text("调试模式会记录 DEBUG 级日志，并在联网状态下允许修改账号设置");
+            .add_enabled(
+                can_toggle_debug,
+                egui::Checkbox::new(&mut want_debug, "启用调试模式"),
+            )
+            .on_hover_text(if is_l3 {
+                "调试模式会记录 DEBUG 级日志，并在联网状态下允许修改账号设置"
+            } else {
+                "调试模式需要 L3-Owner 授权才能修改"
+            });
         if toggle.changed() {
             action = Some(AdvancedAction::ToggleDebug(want_debug));
+        }
+        if !is_l3 {
+            ui.label(
+                egui::RichText::new("调试模式需要 L3-Owner 授权才能修改")
+                    .small()
+                    .weak(),
+            );
         }
 
         if debug {
@@ -796,7 +812,14 @@ impl SettingsPage {
         match action {
             None => {}
             Some(AdvancedAction::ToggleDebug(on)) => {
-                if mode::set_debug(on) {
+                let is_l3 =
+                    matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner);
+                if !is_l3 {
+                    toast_manager.push(
+                        ToastLevel::Error,
+                        "调试模式需要 L3-Owner 授权才能修改",
+                    );
+                } else if mode::set_debug(on) {
                     smp_config.debug_mode = Some(on);
                     if let Err(e) = save_config(smp_config) {
                         error!("保存运行模式失败: {}", e);
@@ -830,6 +853,7 @@ impl SettingsPage {
                 Ok(_) => {
                     self.license = LicenseState::Missing;
                     mode::set_licensed(false);
+                    mode::set_owner(false);
                     // release 包移除授权后就该回到发布模式；debug 包留着当前选择
                     if !mode::build_is_debug() {
                         mode::set_debug(false);
@@ -894,6 +918,8 @@ impl SettingsPage {
                 self.paste_text.clear();
                 self.import_error = None;
                 mode::set_licensed(true);
+                // 调试模式的开关只认 L3-Owner，导入后立刻同步
+                mode::set_owner(claims.level() == Level::L3Owner);
                 tracing::info!(
                     "导入调试授权成功：等级 {}，授权人 {}，被授权人 {}，到期 {}",
                     claims.level_label(),
