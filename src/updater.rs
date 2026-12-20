@@ -37,7 +37,10 @@ pub fn is_worker_busy() -> bool {
 /// `simplelogin.exe.<hash>.<rand>.shipup.tmp`（或跨进程续传用的 `.shipup.partial`）
 /// 留在程序目录，另外 %TEMP% 下还会留下 shipup_installer_* 目录。这些文件没有用处，
 /// 只会占地方，也不该让用户自己去删。
-fn cleanup_partial_downloads() {
+///
+/// 除了更新失败/取消时调，启动和正常退出时也各调一次：
+/// 更新途中从托盘点「退出」、或者进程被硬杀，线程里的那次清理根本执行不到。
+pub fn cleanup_partial_downloads() {
     let mut removed = 0usize;
 
     if let Ok(exe) = std::env::current_exe() {

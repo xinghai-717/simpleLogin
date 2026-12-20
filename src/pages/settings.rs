@@ -54,6 +54,8 @@ enum AdvancedAction {
 pub struct SettingsPage {
     autostart_enabled: bool,
     minimize_on_autostart: bool,
+    /// 点最小化就收进托盘
+    minimize_to_tray: bool,
     auto_login_enabled: bool,
     /// 授权文件状态，导入/移除后就地刷新
     license: LicenseState,
@@ -82,6 +84,7 @@ impl SettingsPage {
         Self {
             autostart_enabled: autostart::is_autostart_enabled().unwrap_or(false),
             minimize_on_autostart: config.minimize_on_autostart,
+            minimize_to_tray: config.minimize_to_tray,
             auto_login_enabled: config.auto_login,
             license: license::load(),
             paste_text: String::new(),
@@ -150,6 +153,30 @@ impl SettingsPage {
                     ui.selectable_value(app_theme, AppTheme::Dark, "暗色");
                 });
         });
+
+        // --- 最小化到托盘（#28）---
+        if ui
+            .checkbox(&mut self.minimize_to_tray, "最小化到托盘")
+            .on_hover_text("勾上之后点右上角的最小化按钮就直接收进托盘，点托盘图标能唤回来")
+            .changed()
+        {
+            smp_config.minimize_to_tray = self.minimize_to_tray;
+            match save_config(smp_config) {
+                Ok(_) => {
+                    let msg = if self.minimize_to_tray {
+                        "已开启最小化到托盘"
+                    } else {
+                        "已关闭最小化到托盘"
+                    };
+                    toast_manager.push(ToastLevel::Success, msg);
+                }
+                Err(e) => {
+                    toast_manager.push(ToastLevel::Error, "保存设置失败");
+                    self.minimize_to_tray = !self.minimize_to_tray;
+                    error!("最小化到托盘选项保存失败: {}", e);
+                }
+            }
+        }
 
         if ui.checkbox(&mut self.autostart_enabled, "开机时自动打开").changed() {
             let result = if self.autostart_enabled {

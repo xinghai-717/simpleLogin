@@ -86,6 +86,8 @@ fn main() {
     simple_login::mode::init(boot_config.debug_mode, license_state.debug_unlocked());
 
     let _guard = logger::init_logging(log_buffer.clone());
+    // 上次要是更新到一半被杀掉，程序目录里会留着 .shipup.tmp，开机顺手清掉
+    updater::cleanup_partial_downloads();
     fonts.font_data.insert(
         "Noto Sans SC".to_string(),
         Arc::new(egui::FontData::from_static(include_bytes!(".././assets/NotoSansSC-Regular.ttf"))),
@@ -157,5 +159,9 @@ fn main() {
             )
     };
 
-    result.expect("无法启动 GUI");
+    if let Err(e) = result {
+        panic!("无法启动 GUI: {e}");
+    }
+    // 从托盘点「退出」也会走到这：把没下完的更新包收拾干净再走
+    updater::cleanup_partial_downloads();
 }

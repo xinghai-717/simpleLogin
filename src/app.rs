@@ -40,6 +40,8 @@ pub struct MyApp {
     start_minimized: bool,
     /// 窗口还停在屏幕外的停放位置（首帧被 eframe 强制显示时用的）
     parked_offscreen: bool,
+    /// 上一帧是不是最小化状态，用来抓「刚点最小化」这一下
+    last_minimized: bool,
     /// 启动动画（开机自启直接进托盘时不放）
     splash: Option<crate::splash::Splash>,
     /// 是否正在退出
@@ -227,6 +229,7 @@ impl MyApp {
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
+            last_minimized: false,
             splash: if start_minimized {
                 None
             } else {
@@ -647,6 +650,25 @@ impl eframe::App for MyApp {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
+
+        // 勾了「最小化到托盘」时，点最小化就把窗口藏进托盘（#28）。
+        // 只在最小化那一刻处理一次，恢复显示后 last_minimized 会跟着复位。
+        let minimized_now = ctx.input(|i| i.viewport().minimized());
+        if minimized_now && !self.last_minimized && self.smp_config.minimize_to_tray {
+            if self.tray_app.is_some() {
+                #[cfg(not(target_os = "linux"))]
+                {
+                    self.is_window_visible = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    // Linux 上窗口隐藏后 eframe 不再跑 logic，托盘事件没人消费，
+                    // 窗口就再也叫不回来了，所以这里只留普通最小化
+                }
+            }
+        }
+        self.last_minimized = minimized_now;
 
         // 检查是否有“关闭窗口”的请求
         if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
