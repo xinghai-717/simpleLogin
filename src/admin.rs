@@ -198,6 +198,27 @@ pub struct ManageEdit {
     pub error: Option<String>,
 }
 
+/// 「删除管理员账户」界面的输入与状态（#25）
+#[derive(Debug, Clone, Default)]
+pub struct DeleteState {
+    /// 要删的是哪个账户
+    pub target: String,
+    pub password: String,
+    /// 用户照着抄的那句确认文本
+    pub confirm: String,
+    pub show_password: bool,
+    pub error: Option<String>,
+}
+
+impl DeleteState {
+    pub fn clear(&mut self) {
+        self.password.clear();
+        self.confirm.clear();
+        self.show_password = false;
+        self.error = None;
+    }
+}
+
 impl ManageEdit {
     pub fn clear(&mut self) {
         *self = ManageEdit::default();
@@ -215,12 +236,14 @@ pub enum Overlay {
     Change,
     /// 管理管理员账户（整窗覆盖）
     Manage,
+    /// 删除管理员账户（只盖内容区，左侧导航还在）
+    Delete,
 }
 
 impl Overlay {
     /// 是不是要把整个窗口都盖住
     pub fn is_full(self) -> bool {
-        !matches!(self, Overlay::Change)
+        !matches!(self, Overlay::Change | Overlay::Delete)
     }
 }
 
@@ -237,6 +260,8 @@ pub struct AdminState {
     pub manage_password: Option<String>,
     /// 管理界面里的编辑态（点「更改」之后）
     pub manage_edit: ManageEdit,
+    /// 删除账户时填的密码与确认文字
+    pub delete: DeleteState,
     /// 已解锁的截止时间；None 表示没解锁
     unlocked_until: Option<Instant>,
     /// L3 授权登录：这次会话永不过期
@@ -273,6 +298,7 @@ impl AdminState {
             manage_reveal: false,
             manage_password: None,
             manage_edit: ManageEdit::default(),
+            delete: DeleteState::default(),
             unlocked_until: None,
             permanent: false,
             session_from_license: false,
@@ -435,6 +461,103 @@ impl AdminState {
         self.license_session_level
     }
 
+    /// 打开「删除管理员账户」：不指定就删当前登录的那个（#25）
+    pub fn open_delete(&mut self, username: Option<&str>) {
+        let target = username
+            .map(|name| name.to_string())
+            .or_else(|| {
+                self.active_user
+                    .clone()
+                    .filter(|user| !user.starts_with("授权:"))
+            })
+            .or_else(|| self.accounts.first().map(|acc| acc.username.clone()));
+        let Some(target) = target else {
+            return;
+        };
+        self.delete = DeleteState {
+            target,
+            ..DeleteState::default()
+        };
+        self.overlay = Some(Overlay::Delete);
+    }
+
+    pub fn delete_cancel(&mut self) {
+        self.delete.clear();
+        self.overlay = None;
+    }
+
+    /// 密码对上、确认文字也对上，才真的把账户删掉
+    pub fn delete_submit(&mut self, toast: &mut crate::widgets::ToastManager) {
+        let target = self.delete.target.clone();
+        if target.is_empty() {
+            return;
+        }
+
+        // 密码存在凭据管理器里；万一那条丢了（换机器、被清理），
+        // 就不再拦着，让确认文字这一关兜住
+        match load_password(&target) {
+            Ok(Some(saved)) if saved != self.delete.password => {
+                self.delete.error = Some("密码错误".into());
+                toast.push(crate::widgets::ToastLevel::Error, "删除失败,原因:密码错误");
+                return;
+            }
+            Ok(_) => {}
+            Err(e) => {
+                self.delete.error = Some(e.clone());
+                toast.push(
+                    crate::widgets::ToastLevel::Error,
+                    format!("删除失败,原因:{e}"),
+                );
+                return;
+            }
+        }
+
+        let expect = format!("我确定要删除{target}这个管理员账户");
+        if self.delete.confirm.trim() != expect {
+            self.delete.error = Some(format!("请输入：{expect}"));
+            return;
+        }
+
+        let mut file = load_file();
+        let before = file.accounts.len();
+        file.accounts.retain(|acc| acc.username != target);
+        if file.accounts.len() == before {
+            self.delete.error = Some("找不到这个管理员账户".into());
+            toast.push(
+                crate::widgets::ToastLevel::Error,
+                "删除失败,原因:找不到这个管理员账户",
+            );
+            return;
+        }
+        if let Err(e) = save_file(&file) {
+            self.delete.error = Some(e.clone());
+            toast.push(
+                crate::widgets::ToastLevel::Error,
+                format!("删除失败,原因:{e}"),
+            );
+            return;
+        }
+
+        delete_password(&target);
+        self.accounts = file.accounts;
+        // 删的是自己：会话一并收掉，免得还留着一个已不存在的账户在登录态
+        if self.active_user.as_deref() == Some(target.as_str()) {
+            self.permanent = false;
+            self.unlocked_until = None;
+            self.active_user = None;
+            self.session_from_license = false;
+            self.license_session_level = None;
+            self.license_login_note = None;
+        }
+        self.delete.clear();
+        self.overlay = if self.accounts.is_empty() {
+            None
+        } else {
+            Some(Overlay::Login)
+        };
+        toast.push(crate::widgets::ToastLevel::Success, "删除成功");
+    }
+
     pub fn open_change(&mut self, username: Option<&str>) {
         self.change.clear();
         // 授权文件登录时 active_user 是「授权:张三」这种虚身份，
@@ -581,6 +704,7 @@ impl AdminState {
         self.overlay = None;
         self.manage_password = None;
         self.manage_edit.clear();
+        self.delete.clear();
         self.register.clear();
         self.change.clear();
         self.login.clear();

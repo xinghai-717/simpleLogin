@@ -44,13 +44,69 @@ pub fn show_full(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastMan
     });
 }
 
-/// 只盖内容区的「更改管理员账户」
+/// 只盖内容区的界面：更改管理员账户、删除管理员账户
 pub fn show_change(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
+    if admin.overlay == Some(Overlay::Delete) {
+        delete_form(ui, admin, toast);
+        return;
+    }
     ui.add(egui::Label::new(
         egui::RichText::new("更改管理员账户").heading(),
     ));
     ui.separator();
     change_form(ui, admin, toast);
+}
+
+/// 删除管理员账户：输入密码 + 一字不差抄确认文字（#25）
+fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
+    ui.add(egui::Label::new(
+        egui::RichText::new("删除管理员账户").heading(),
+    ));
+    ui.separator();
+    ui.add_space(6.0);
+
+    ui.label(format!("要删除的账户:{}", admin.delete.target));
+
+    ui.add_space(6.0);
+    ui.add(egui::Label::new("密码:").selectable(false));
+    password_field(
+        ui,
+        "admin_del_pw",
+        &mut admin.delete.password,
+        &mut admin.delete.show_password,
+        "当前账户的密码",
+    );
+    ui.label(
+        egui::RichText::new("Tip:需要输入当前账户的密码才可删除")
+            .small()
+            .weak(),
+    );
+
+    ui.add_space(6.0);
+    let expect = format!("我确定要删除{}这个管理员账户", admin.delete.target);
+    ui.label(format!("请输入:“{expect}”"));
+    ui.add_sized(
+        [FORM_W, ROW_H],
+        egui::TextEdit::singleline(&mut admin.delete.confirm)
+            .id_salt("admin_del_confirm")
+            .hint_text("在这里填入确认删除文本"),
+    );
+
+    if let Some(err) = &admin.delete.error {
+        ui.add_space(4.0);
+        ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+    }
+
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        let label = egui::RichText::new("删除").color(egui::Color32::from_rgb(214, 69, 65));
+        if ui.add_sized([90.0, 28.0], egui::Button::new(label)).clicked() {
+            admin.delete_submit(toast);
+        }
+        if ui.add_sized([90.0, 28.0], egui::Button::new("取消")).clicked() {
+            admin.delete_cancel();
+        }
+    });
 }
 
 // --------------------------------------------------------------------- 登录
@@ -414,6 +470,10 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     ui.horizontal(|ui| {
         if ui.add_sized([90.0, 28.0], egui::Button::new("更改")).clicked() {
             admin.open_manage_edit(toast);
+        }
+        let label = egui::RichText::new("删除").color(egui::Color32::from_rgb(214, 69, 65));
+        if ui.add_sized([90.0, 28.0], egui::Button::new(label)).clicked() {
+            admin.open_delete(Some(current.as_str()));
         }
         if ui.add_sized([90.0, 28.0], egui::Button::new("取消")).clicked() {
             admin.close_overlay();

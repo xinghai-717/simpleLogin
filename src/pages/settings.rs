@@ -303,8 +303,8 @@ impl SettingsPage {
 
     /// 安全 → 管理员：注册 / 登录 / 更改账户
     ///
-    /// 注册不校验授权：本地给自己设一道锁，不该由证书发许可。
-    /// 登录和更改必须掌握当前账户密码（或凭授权文件登录）。
+    /// 注册要 L2-Admin 及以上的授权文件（#27），登录和更改则要掌握当前账户密码
+    /// （或者靠授权文件登录）。
     fn admin_section(
         &mut self,
         ui: &mut egui::Ui,
@@ -316,32 +316,62 @@ impl SettingsPage {
         ui.separator();
         section_title(ui, "管理员", 14.0, ui.visuals().weak_text_color());
 
+        // 注册管理员账户的门槛是 L2-Admin，L3-Owner 自然也算（#27）
+        let can_register = matches!(
+            &self.license,
+            LicenseState::Valid(c) if matches!(c.level(), Level::L2Admin | Level::L3Owner)
+        );
+
+        // 注册入口一直留着，注册过账户也还在（#26）：老师之间各自开号，不用共用密码
         ui.horizontal(|ui| {
-            if !admin.has_accounts() {
-                // 还没注册过：只留注册入口，注册完这个按钮就消失。
-                // 注册不再要授权——本地给自己设一道锁，不该由证书来发许可。
-                if ui
-                    .add(egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)))
-                    .on_hover_text("注册后启动软件需要先登录，防止别人随意改动设置")
-                    .clicked()
-                {
-                    admin.open_register(toast_manager);
-                }
-            } else {
-                // 已经有账户了：登录了就换成退出，没登录才显示登录
+            let resp = ui.add_enabled(
+                can_register,
+                egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)),
+            );
+            if resp.clicked() {
+                admin.open_register(toast_manager);
+            }
+            if !can_register {
+                resp.on_hover_text("需要先导入 L2-Admin 或更高等级的授权文件");
+            }
+
+            // 改自己密码不该要 L3：只要是登录状态就允许
+            if admin.authenticated() && ui.button("更改管理员账户").clicked() {
+                admin.open_change(None);
+            }
+        });
+
+        // 退出登录摆到下一行，别和注册/更改挤在一起（#26）
+        if admin.has_accounts() {
+            ui.horizontal(|ui| {
                 if admin.authenticated() {
                     if ui.button("退出登录").clicked() {
                         admin.logout();
                     }
+                    let label =
+                        egui::RichText::new("删除账户").color(egui::Color32::from_rgb(214, 69, 65));
+                    if ui
+                        .add(egui::Button::new(label))
+                        .on_hover_text("只删当前登录的这个管理员账户")
+                        .clicked()
+                    {
+                        admin.open_delete(None);
+                    }
                 } else if ui.button("登录管理员账户").clicked() {
                     admin.open_login();
                 }
-                // 改自己密码不该要 L3：只要是登录状态就允许
-                if admin.authenticated() && ui.button("更改管理员账户").clicked() {
-                    admin.open_change(None);
-                }
-            }
-        });
+            });
+        }
+
+        if !can_register {
+            ui.label(
+                egui::RichText::new(
+                    "注册管理员账户功能需要 L2-Admin 或更高等级授权文件导入才可使用",
+                )
+                .small()
+                .weak(),
+            );
+        }
 
         if admin.has_accounts() || admin.authenticated() {
             let status = if admin.license_session() {

@@ -814,8 +814,11 @@ impl eframe::App for MyApp {
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
-            // 更改管理员账户只盖内容区，左边导航还能看到
-            if self.admin.overlay == Some(Overlay::Change) {
+            // 更改/删除管理员账户只盖内容区，左边导航还能看到
+            if matches!(
+                self.admin.overlay,
+                Some(Overlay::Change) | Some(Overlay::Delete)
+            ) {
                 admin_overlay::show_change(ui, &mut self.admin, &mut self.toast_manager);
                 return;
             }
