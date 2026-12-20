@@ -15,7 +15,7 @@ import io
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -211,17 +211,45 @@ class ChainWindow(QWidget):
         form.addRow("证书链输出:", row(self.issue_out, "另存为", lambda: self.pick(self.issue_out, True, LC_FILTER)))
         form.addRow("私钥输出:", row(self.issue_key, "另存为", lambda: self.pick(self.issue_key, True, KEY_FILTER)))
 
-        group = QGroupBox("只能签比自己低一级的证书：顶级→L3/L2/L1，L3→L2，L2→L1")
+        group = QGroupBox("只能签比自己低一级的证书：顶级→L3/L2/L1，L3→L2/L1，L2→L1")
         group.setLayout(form)
 
         submit = QPushButton("签发")
         submit.clicked.connect(self.do_issue)
 
+        # 左下角：一键复制本机 HWID。L3 签发 L2 要求这台电脑在云端白名单里，
+        # 直接把值贴给管理员（或者自己写进 cert/hwid.json）最省事
+        self.copy_hwid_button = QPushButton(f"复制 HWID（{cc.local_hwid()}）")
+        self.copy_hwid_button.setToolTip(
+            "复制本机 HWID 到剪贴板。\n"
+            "L3 签发 L2 时，这台电脑的 HWID 必须在云端 cert/hwid.json 白名单里，"
+            "否则会提示「请在授权的电脑上签发」。"
+        )
+        self.copy_hwid_button.clicked.connect(self.do_copy_hwid)
+
+        actions = QHBoxLayout()
+        actions.addWidget(self.copy_hwid_button)
+        actions.addStretch(1)
+
         layout = QVBoxLayout(page)
         layout.addWidget(group)
         layout.addWidget(submit)
+        layout.addLayout(actions)
         layout.addStretch(1)
         return page
+
+    def do_copy_hwid(self) -> None:
+        hwid = cc.local_hwid()
+        QApplication.clipboard().setText(hwid)
+        original = self.copy_hwid_button.text()
+        self.copy_hwid_button.setText(f"已复制 {hwid}")
+        self.copy_hwid_button.setEnabled(False)
+
+        def restore() -> None:
+            self.copy_hwid_button.setText(original)
+            self.copy_hwid_button.setEnabled(True)
+
+        QTimer.singleShot(1500, restore)
 
     def pick_parent(self) -> None:
         self.pick(self.parent_file, False, LC_FILTER)
