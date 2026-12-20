@@ -58,6 +58,9 @@ pub fn show_change(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastM
 }
 
 /// 删除管理员账户：输入密码 + 一字不差抄确认文字（#25）
+///
+/// 授权文件登录时例外：那种会话本来就没有目标账户的密码，
+/// 也不该再让维护者抄一遍确认文字，直接点删除即可。
 fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     ui.add(egui::Label::new(
         egui::RichText::new("删除管理员账户").heading(),
@@ -67,31 +70,40 @@ fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
     ui.label(format!("要删除的账户:{}", admin.delete.target));
 
-    ui.add_space(6.0);
-    ui.add(egui::Label::new("密码:").selectable(false));
-    password_field(
-        ui,
-        "admin_del_pw",
-        &mut admin.delete.password,
-        &mut admin.delete.show_password,
-        "当前账户的密码",
-    );
-    ui.label(
-        egui::RichText::new("Tip:需要输入当前账户的密码才可删除")
-            .small()
-            .weak(),
-    );
+    if admin.license_session() {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new("当前是授权文件登录，删除不需要再输入密码和确认文字")
+                .small()
+                .weak(),
+        );
+    } else {
+        ui.add_space(6.0);
+        ui.add(egui::Label::new("密码:").selectable(false));
+        password_field(
+            ui,
+            "admin_del_pw",
+            &mut admin.delete.password,
+            &mut admin.delete.show_password,
+            "当前账户的密码",
+        );
+        ui.label(
+            egui::RichText::new("Tip:需要输入当前账户的密码才可删除")
+                .small()
+                .weak(),
+        );
 
-    ui.add_space(6.0);
-    let expect = format!("我确定要删除{}这个管理员账户", admin.delete.target);
-    // 这句是照抄用的对照文本，别让人直接选中复制，得自己敲
-    ui.add(egui::Label::new(format!("请输入:“{expect}”")).selectable(false));
-    ui.add_sized(
-        [FORM_W, ROW_H],
-        egui::TextEdit::singleline(&mut admin.delete.confirm)
-            .id_salt("admin_del_confirm")
-            .hint_text("在这里填入确认删除文本"),
-    );
+        ui.add_space(6.0);
+        let expect = format!("我确定要删除{}这个管理员账户", admin.delete.target);
+        // 这句是照抄用的对照文本，别让人直接选中复制，得自己敲
+        ui.add(egui::Label::new(format!("请输入:“{expect}”")).selectable(false));
+        ui.add_sized(
+            [FORM_W, ROW_H],
+            egui::TextEdit::singleline(&mut admin.delete.confirm)
+                .id_salt("admin_del_confirm")
+                .hint_text("在这里填入确认删除文本"),
+        );
+    }
 
     if let Some(err) = &admin.delete.error {
         ui.add_space(4.0);

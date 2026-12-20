@@ -493,6 +493,12 @@ impl AdminState {
             return;
         }
 
+        // 授权文件登录不需要这两关：会话里没有目标账户的密码，
+        // 维护者也不该被一句要照抄的中文拦在这里
+        if self.license_session() {
+            return self.delete_commit(target, toast);
+        }
+
         // 密码存在凭据管理器里；万一那条丢了（换机器、被清理），
         // 就不再拦着，让确认文字这一关兜住
         match load_password(&target) {
@@ -518,6 +524,11 @@ impl AdminState {
             return;
         }
 
+        self.delete_commit(target, toast);
+    }
+
+    /// 真正落盘那一步：删记录、清凭据、收掉可能残留的会话
+    fn delete_commit(&mut self, target: String, toast: &mut crate::widgets::ToastManager) {
         let mut file = load_file();
         let before = file.accounts.len();
         file.accounts.retain(|acc| acc.username != target);
