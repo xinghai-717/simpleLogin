@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::glow::Context;
@@ -17,8 +18,6 @@ use crate::pages::Page;
 use crate::theme::AppTheme;
 use crate::smp::{SmpConfig, load_config, make_client, do_status};
 use reqwest::blocking::Client;
-use tray_icon::menu::MenuEvent;
-use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use crate::auto_login_manager::{AutoLoginManager, AutoLoginState, AutoLoginEvent};
 use crate::tray::TrayApp;
 use crate::update_manager::{UpdateManager, UpdateState};
@@ -34,6 +33,10 @@ pub const MIN_WINDOW: [f32; 2] = [700.0, 450.0];
 pub struct MyApp {
     /// 托盘；Linux 上缺 appindicator 之类时可能压根没建起来
     tray_app: Option<Arc<TrayApp>>,
+    /// 托盘那边的「要显示窗口了」信号，由 tray 事件线程置位
+    tray_shown: Arc<AtomicBool>,
+    /// 托盘已经点了「退出」，主线程别再 CancelClose 把窗口藏回去
+    tray_quitting: Arc<AtomicBool>,
     /// 窗口是否可见
     is_window_visible: bool,
     /// 本次是开机自启拉起来的，且用户要求缩到托盘
@@ -206,8 +209,17 @@ impl MyApp {
         let client = make_client();
 
         let status = if config.auto_login { "开启" } else { "关闭" };
+        // 托盘事件交给后台线程阻塞收，窗口藏起来时也能马上响应（见 tray::spawn_event_pump）
+        let tray_shown = Arc::new(AtomicBool::new(false));
+        let tray_quitting = Arc::new(AtomicBool::new(false));
         if let Some(tray) = &tray_app {
             tray.auto_login_status_item.set_text(format!("守护状态: {}", status));
+            crate::tray::spawn_event_pump(
+                cc.egui_ctx.clone(),
+                Arc::clone(tray),
+                Arc::clone(&tray_shown),
+                Arc::clone(&tray_quitting),
+            );
         }
 
         // 开机自启 + 用户勾了"最小化到托盘"：这一轮干脆不显示窗口，
@@ -226,6 +238,8 @@ impl MyApp {
 
         Self {
             tray_app,
+            tray_shown,
+            tray_quitting,
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
@@ -672,7 +686,10 @@ impl eframe::App for MyApp {
         self.last_minimized = minimized_now;
 
         // 检查是否有“关闭窗口”的请求
-        if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.is_quitting
+            && !self.tray_quitting.load(Ordering::Relaxed)
+        {
             if self.tray_app.is_none() {
                 // 没有托盘图标就没法从托盘唤回窗口，这时候直接退出，别把窗口藏丢了
                 self.is_quitting = true;
@@ -700,53 +717,14 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 托盘菜单事件是从托盘线程塞进通道的，不产生窗口事件。
-        // 窗口最小化或藏起来时 eframe 会停下等事件，没人跑这一帧就一直不退出，
-        // 所以有托盘时按 200ms 定时唤醒一轮，把通道里的事件取走
-        if self.tray_app.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(200));
+        // 托盘那边（tray 事件线程）要求把窗口露出来时置了一下位
+        if self.tray_shown.swap(false, Ordering::Relaxed) {
+            self.is_window_visible = true;
         }
 
-        // 处理托盘菜单点击事件
-        if let Some(tray) = self.tray_app.clone()
-            && let Ok(event) = MenuEvent::receiver().try_recv()
-        {
-            if event.id == tray.quit_item.id() {
-                // 点击了“退出”
-                self.is_quitting = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-            } else if event.id == tray.show_item.id() {
-                // 点击了“显示主界面”
-                self.is_window_visible = true;
-
-                // 先取消最小化（如果窗口被最小化了）
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-
-                // 显示窗口
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-
-                // 置前并聚焦
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
-
-        // 处理托盘图标点击事件（左键点击唤出主窗口）
-        // 注意：左键同时也会弹出菜单，"显示主界面"菜单项会再发一次显示请求，
-        // 所以这里只能"打开"，不能做成切换——否则两次事件叠加会开完立刻又关。
-        if let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                self.is_window_visible = true;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-        }
+        // 托盘菜单和图标点击不再在这里轮询：窗口藏起来时 eframe 只跑 logic 不画帧，
+        // try_recv 根本等不到下一帧。事件由 tray::spawn_event_pump 的后台线程直接收，
+        // 它发完视口命令会 request_repaint，把主循环叫醒画这一帧。
 
         // 保证 100ms 左右有一帧重绘，让界面保持流畅
         ctx.request_repaint_after(Duration::from_millis(100));
