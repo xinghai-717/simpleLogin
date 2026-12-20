@@ -198,21 +198,17 @@ async function proxyExe(request, env) {
   // HEAD 不能照抄上游的整套响应头：GitHub 那边会带 content-encoding 之类的
   // 编码头，配 null body 会被 Workers 判成非法响应，直接 500
   if (request.method === 'HEAD') {
-    const head = new Headers();
-    for (const name of [
-      'content-length',
-      'content-range',
-      'accept-ranges',
-      'content-type',
-      'etag',
-      'last-modified'
-    ]) {
-      const value = file.headers.get(name);
-      if (value) head.set(name, value);
-    }
+    // 复制而不是逐个头 set：Workers 里 content-length 之类是禁写头，set 会抛异常
+    const head = new Headers(file.headers);
+    head.delete('content-encoding');
+    head.delete('transfer-encoding');
     head.set('Access-Control-Allow-Origin', '*');
     head.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
-    return new Response(null, { status: file.status, headers: head });
+    return new Response(null, {
+      status: file.status,
+      statusText: file.statusText,
+      headers: head
+    });
   }
 
   const outHeaders = new Headers(file.headers);
