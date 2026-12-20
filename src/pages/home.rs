@@ -356,10 +356,16 @@ impl HomePage {
                             match logout_res {
                                 LogoutResult::AlreadyOffline => {
                                     toast_manager.push(ToastLevel::Warning, "已经退出登录了");
+                                    // 门户那边都不认了，本地缓存的在线字段就是废数据，一并清掉，
+                                    // 免得下次启动还拿它去发登出请求
+                                    smp_config.online_fields = None;
+                                    let _ = save_config(smp_config);
                                     self.status = Some(AuthStatus::Offline { intercept_url: String::new() });
                                 }
                                 LogoutResult::Success => {
                                     toast_manager.push(ToastLevel::Success, "退出登录成功");
+                                    smp_config.online_fields = None;
+                                    let _ = save_config(smp_config);
                                     self.status = Some(AuthStatus::Offline { intercept_url: String::new() });
                                 }
                                 LogoutResult::Failed { title, visible } => {

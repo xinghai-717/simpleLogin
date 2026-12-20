@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use eframe::glow::Context;
 use sysinfo::{get_current_pid, System, ProcessesToUpdate, ProcessRefreshKind, Pid};
-use simple_login::smp::{do_logout, save_config, AuthStatus};
+use simple_login::smp::{save_config, AuthStatus};
 use crate::logger::LogBuffer;
 use crate::admin::{AdminState, Overlay};
 use crate::widgets::*;
@@ -34,6 +34,8 @@ pub struct MyApp {
     tray_app: Option<Arc<TrayApp>>,
     /// 托盘事件：后台线程收到菜单/图标点击后从这里递给主线程
     tray_rx: Option<std::sync::mpsc::Receiver<crate::tray::TrayCmd>>,
+    /// 托盘图标当前是否显示（跟着设置里的「托盘图标」开关走）
+    tray_icon_shown: bool,
     /// 窗口是否可见
     is_window_visible: bool,
     /// 本次是开机自启拉起来的，且用户要求缩到托盘
@@ -224,7 +226,10 @@ impl MyApp {
         // 只留托盘图标。手动双击启动没有 --autostart，不受影响。
         // 没有托盘还缩到托盘就等于窗口再也找不回来，这种时候老老实实显示主界面。
         // Linux 上窗口一旦隐藏 eframe 就不再跑 logic，托盘事件没人处理，同样不能缩。
-        let start_minimized = tray_app.is_some()
+        // 托盘图标由设置里的「托盘图标」开关控制（关掉就连图标都不建出来），
+        // 没有图标就没法从托盘唤回窗口，所以下面所有"收进托盘"的行为都得看这个
+        let tray_configured = tray_app.is_some() && config.minimize_to_tray;
+        let start_minimized = tray_configured
             && cfg!(not(target_os = "linux"))
             && crate::autostart::launched_by_autostart()
             && config.minimize_on_autostart;
@@ -237,6 +242,8 @@ impl MyApp {
         Self {
             tray_app,
             tray_rx,
+            // 图标开局就跟设置一致，main 里建托盘时已经按同一个值设过可见性
+            tray_icon_shown: tray_configured,
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
@@ -411,6 +418,11 @@ impl MyApp {
 }
 
 impl eframe::App for MyApp {
+    /// 托盘现在到底算不算能用：既要系统托盘建起来了，也要设置里开着图标
+    fn tray_active(&self) -> bool {
+        self.tray_app.is_some() && self.smp_config.minimize_to_tray
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Linux 上托盘菜单是 GTK 信号，得在每帧把 GTK 的事件循环推一下，
         // 否则点了「显示主界面 / 退出」一点反应都没有
@@ -684,7 +696,7 @@ impl eframe::App for MyApp {
 
         // 检查是否有“关闭窗口”的请求
         if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
-            if self.tray_app.is_none() {
+            if !self.tray_active() {
                 // 没有托盘图标就没法从托盘唤回窗口，这时候直接退出，别把窗口藏丢了
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -711,6 +723,17 @@ impl eframe::App for MyApp {
             }
         }
 
+        // 设置里的「托盘图标」开关变了就立刻跟着显示/隐藏，别等下次启动
+        let want_tray_icon = self.tray_active();
+        if want_tray_icon != self.tray_icon_shown {
+            if let Some(tray) = &self.tray_app {
+                if let Err(e) = tray.tray_icon.set_visible(want_tray_icon) {
+                    tracing::warn!("切换托盘图标显示失败: {e}");
+                }
+            }
+            self.tray_icon_shown = want_tray_icon;
+        }
+
         // 托盘事件由 tray::spawn_event_pump 的后台线程阻塞收（窗口藏起来时 eframe
         // 只跑 logic 不画帧，原来的每帧 try_recv 等不到下一帧），收到后丢进通道并
         // request_repaint 叫醒这里。托盘对象本身非 Send，只能在这一帧里碰。
@@ -733,6 +756,11 @@ impl eframe::App for MyApp {
                         let _ = tray.tray_icon.set_visible(false);
                     }
                     crate::updater::cleanup_partial_downloads();
+                    // 强制退出会跳过 eframe 的 save / on_exit，配置（含登录状态）先自己写一遍，
+                    // 不然下次启动就没有「在线字段」，退出登录按不动
+                    if let Err(e) = save_config(&self.smp_config) {
+                        tracing::error!("退出前保存配置失败: {e}");
+                    }
                     self.is_quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     ctx.request_repaint();
@@ -881,22 +909,12 @@ impl eframe::App for MyApp {
         }
     }
 
-    // 关闭窗口时不能卡 UI，丢进后台去发请求
+    // 退出软件不再顺手登出：校园网还连着，用户下次打开还得重新认证一遍才怪。
+    // 这里只把登录状态（online_fields / portal_origin）写进配置，
+    // 下次启动主页的「退出登录」照样能按，想断网自己点那一下。
     fn on_exit(&mut self, _gl: Option<&Context>) {
-        if self.smp_config.online_fields.is_some() {
-            let config_clone = self.smp_config.clone();
-            let handle = std::thread::spawn(move || {
-                // 给关闭时的请求一个极短超时（比如1秒），确保不拖沓
-                let short_client = Client::builder()
-                    .timeout(Duration::from_secs(1))
-                    .no_proxy()
-                    .build();
-
-                if let Ok(client) = short_client {
-                    let _ = do_logout(&client, &config_clone, None);
-                }
-            });
-            let _ = handle.join();
+        if let Err(e) = save_config(&self.smp_config) {
+            tracing::error!("退出时保存配置失败: {e}");
         }
     }
 

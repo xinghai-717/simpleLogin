@@ -104,8 +104,15 @@ fn main() {
 
     // Linux 上托盘依赖 libayatana-appindicator / GTK，缺了就不该整个程序起不来：
     // 没托盘顶多少个图标，直接 panic 等于软件打不开
+    let cfg_at_start = simple_login::smp::load_config();
     let tray_app = match tray::TrayApp::new() {
-        Ok(tray) => Some(Arc::new(tray)),
+        Ok(tray) => {
+            // 设置里的「托盘图标」没开就根本别露出图标，只有开关打开时才显示
+            if let Err(e) = tray.tray_icon.set_visible(cfg_at_start.minimize_to_tray) {
+                tracing::warn!("初始化托盘图标可见性失败: {e}");
+            }
+            Some(Arc::new(tray))
+        }
         Err(e) => {
             #[cfg(target_os = "linux")]
             {
@@ -130,8 +137,9 @@ fn main() {
     // 开机自启且勾了"最小化到托盘"：窗口先停到屏幕外，别让首帧闪出来。
     // 没有托盘的时候不能这么干，否则窗口再也没法找回来
     let park_offscreen = tray_app.is_some()
+        && cfg_at_start.minimize_to_tray
         && autostart::launched_by_autostart()
-        && simple_login::smp::load_config().minimize_on_autostart;
+        && cfg_at_start.minimize_on_autostart;
 
     let result = if forced_wgpu {
         tracing::info!("按 SIMPLELOGIN_RENDERER 强制使用 wgpu 渲染器");
