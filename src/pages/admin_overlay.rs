@@ -84,7 +84,8 @@ fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
     ui.add_space(6.0);
     let expect = format!("我确定要删除{}这个管理员账户", admin.delete.target);
-    ui.label(format!("请输入:“{expect}”"));
+    // 这句是照抄用的对照文本，别让人直接选中复制，得自己敲
+    ui.add(egui::Label::new(format!("请输入:“{expect}”")).selectable(false));
     ui.add_sized(
         [FORM_W, ROW_H],
         egui::TextEdit::singleline(&mut admin.delete.confirm)
