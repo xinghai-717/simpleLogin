@@ -69,6 +69,8 @@ pub struct SettingsPage {
     auth_url_text: String,
     /// 自动更新开关（要 L3 授权才能改）
     auto_update: bool,
+    /// 局域网更新源输入缓冲，失焦时落盘
+    lan_update_url: String,
     /// 授权信息里「证书链」是否展开，默认收起
     chain_open: bool,
     /// 证书链展开进度
@@ -103,6 +105,7 @@ impl SettingsPage {
             advanced_open: false,
             auth_url_text: config.auth_url.clone().unwrap_or_default(),
             auto_update: config.auto_update,
+            lan_update_url: config.lan_update_url.clone(),
             chain_open: false,
             chain_anim: ExpandAnim::default(),
             ban_note: None,
@@ -587,6 +590,54 @@ impl SettingsPage {
                     .weak(),
             );
         }
+
+        // --- 局域网更新源：同网段有镜像时优先走它，检查更新和下载都不出公网 ---
+        let mut lan_url = self.lan_update_url.clone();
+        ui.horizontal(|ui| {
+            ui.label("局域网更新源");
+            let resp = ui
+                .add_enabled(
+                    is_l3,
+                    egui::TextEdit::singleline(&mut lan_url)
+                        .desired_width(300.0)
+                        .hint_text("http://192.168.1.2:8080/simple_login"),
+                )
+                .on_hover_text(
+                    "填了就优先问这台镜像，2 秒连不上再回落云端；留空表示只用云端",
+                );
+            // 失焦或回车才算改完，别边打字边落盘
+            if resp.lost_focus() && lan_url.trim() != self.lan_update_url.trim() {
+                let value = lan_url.trim().to_string();
+                self.lan_update_url = value.clone();
+                smp_config.lan_update_url = value.clone();
+                crate::update_provider::set_lan_manifest_url(&value);
+                match save_config(smp_config) {
+                    Ok(_) => {
+                        tracing::info!(
+                            "局域网更新源已改为「{}」",
+                            if value.is_empty() { "关闭" } else { value.as_str() }
+                        );
+                        toast_manager.push(
+                            ToastLevel::Success,
+                            if value.is_empty() {
+                                "已关闭局域网优先，之后只用云端更新"
+                            } else {
+                                "已保存局域网更新源"
+                            },
+                        );
+                    }
+                    Err(e) => {
+                        error!("局域网更新源保存失败: {}", e);
+                        toast_manager.push(ToastLevel::Error, "保存设置失败");
+                    }
+                }
+            }
+        });
+        ui.label(
+            egui::RichText::new("顺序：局域网镜像 → 云端 → 备用清单。留空即只用云端")
+                .small()
+                .weak(),
+        );
 
         let toggle = ui
             .add_enabled(can_switch, egui::Checkbox::new(&mut want_debug, "启用调试模式"))

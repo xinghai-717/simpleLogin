@@ -28,6 +28,39 @@ const PCL_URL_RELEASE: &str = "https://simplelogin.wrh6.qzz.io/simple_login";
 /// 调试构建指本地，跟老清单的行为保持一致
 const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
 
+/// 局域网镜像的默认清单地址（`tools/lan-update-server.py` 默认监听 8080）
+///
+/// 局域网里有这台机器时根本不需要出公网，检查更新和下载都快得多；
+/// 所以它排在云端之前，只在它不通的时候才回落到云端。
+pub const DEFAULT_LAN_UPDATE_URL: &str = "http://10.21.127.206:8080/simple_login";
+
+/// 运行时生效的局域网源：启动和设置页保存时写入，更新线程读
+static LAN_MANIFEST: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
+
+fn lan_slot() -> &'static std::sync::Mutex<String> {
+    LAN_MANIFEST.get_or_init(|| std::sync::Mutex::new(DEFAULT_LAN_UPDATE_URL.to_string()))
+}
+
+/// 写入用户配置的局域网更新源，空串表示不启用局域网优先
+pub fn set_lan_manifest_url(url: &str) {
+    if let Ok(mut slot) = lan_slot().lock() {
+        *slot = url.trim().to_string();
+    }
+}
+
+/// 当前生效的局域网清单地址；`None` 表示关闭局域网优先
+///
+/// 环境变量 `SIMPLELOGIN_LAN_UPDATE_URL` 优先级最高（设成空串可临时关闭），
+/// 排查「为什么走了局域网」时很方便。
+pub fn lan_manifest_url() -> Option<String> {
+    if let Ok(value) = std::env::var("SIMPLELOGIN_LAN_UPDATE_URL") {
+        let value = value.trim();
+        return if value.is_empty() { None } else { Some(value.to_string()) };
+    }
+    let value = lan_slot().lock().ok()?.trim().to_string();
+    if value.is_empty() { None } else { Some(value) }
+}
+
 pub fn pcl_manifest_url() -> &'static str {
     if cfg!(debug_assertions) {
         PCL_URL_DEBUG
@@ -38,18 +71,91 @@ pub fn pcl_manifest_url() -> &'static str {
 
 pub struct PclProvider {
     url: String,
+    timeout: Duration,
 }
 
 impl PclProvider {
     pub fn new(url: impl Into<String>) -> Self {
-        Self { url: url.into() }
+        Self {
+            url: url.into(),
+            timeout: Duration::from_secs(30),
+        }
+    }
+
+    /// 局域网源要用短超时：不通就快点让位给云端，别让用户干等 30 秒
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// 按顺序尝试多个清单源，前一个失败才问下一个。
+///
+/// shipup 只接受一个 provider，所以「局域网优先、云端兜底」靠这里链起来；
+/// 全部失败时 shipup 还会再去试静态端点（老的 `last.json`）。
+pub struct ChainProvider {
+    sources: Vec<PclProvider>,
+}
+
+impl ChainProvider {
+    pub fn new(sources: Vec<PclProvider>) -> Self {
+        Self { sources }
+    }
+}
+
+impl ReleaseProvider for ChainProvider {
+    fn fetch_manifest_blocking(&self) -> shipup::Result<Manifest> {
+        let mut last_error: Option<shipup::UpdateError> = None;
+        for source in &self.sources {
+            match source.fetch_manifest_blocking() {
+                Ok(manifest) => {
+                    if last_error.is_some() {
+                        tracing::info!("更新源回落到 {}", source.url());
+                    }
+                    return Ok(manifest);
+                }
+                Err(e) => {
+                    tracing::warn!("更新源 {} 不可用: {}", source.url(), e);
+                    last_error = Some(e);
+                }
+            }
+        }
+        Err(last_error.unwrap_or_else(|| {
+            shipup::UpdateError::Network("没有可用的更新源".to_string())
+        }))
+    }
+
+    fn fetch_manifest_async<'a>(
+        &'a self,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = shipup::Result<Manifest>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let mut last_error: Option<shipup::UpdateError> = None;
+            for source in &self.sources {
+                match source.fetch_manifest_async().await {
+                    Ok(manifest) => return Ok(manifest),
+                    Err(e) => {
+                        tracing::warn!("更新源 {} 不可用: {}", source.url(), e);
+                        last_error = Some(e);
+                    }
+                }
+            }
+            Err(last_error.unwrap_or_else(|| {
+                shipup::UpdateError::Network("没有可用的更新源".to_string())
+            }))
+        })
     }
 }
 
 impl ReleaseProvider for PclProvider {
     fn fetch_manifest_blocking(&self) -> shipup::Result<Manifest> {
         let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(self.timeout)
             .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| shipup::UpdateError::Network(format!("创建 HTTP 客户端失败: {e}")))?;
@@ -83,7 +189,7 @@ impl ReleaseProvider for PclProvider {
     > {
         Box::pin(async move {
             let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
+                .timeout(self.timeout)
                 .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|e| shipup::UpdateError::Network(format!("创建 HTTP 客户端失败: {e}")))?;

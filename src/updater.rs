@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use shipup::{Updater, UpdateEvent};
 use std::time::Duration;
 use crate::update_manager::{InstallStage, UpdateMessage, UpdateState};
-use crate::update_provider::{pcl_manifest_url, PclProvider};
+use crate::update_provider::{lan_manifest_url, pcl_manifest_url, ChainProvider, PclProvider};
 
 /// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
 static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
@@ -114,11 +114,20 @@ pub fn run_update_worker(
             return;
         }
     };
-    // 清单优先走 PCL 风格的接口，失败再回落到老的 last.json；
-    // 新格式没有签名字段，只能关掉清单验签，完整性靠 HTTPS + 包体 sha256
-    tracing::info!("检查更新：先请求 {}", pcl_manifest_url());
+    // 清单顺序：局域网镜像 → 云端 PCL 接口 → 老的 last.json（shipup 静态端点兜底）
+    // 局域网只在同一网段能用，所以给 2 秒短超时，不通就立刻让位，不拖住检查
+    let mut sources = Vec::new();
+    if let Some(lan) = lan_manifest_url() {
+        tracing::info!("检查更新：局域网优先，先请求 {}", lan);
+        sources.push(PclProvider::new(lan).with_timeout(Duration::from_secs(2)));
+    } else {
+        tracing::info!("局域网更新源已关闭，直接用云端");
+    }
+    tracing::info!("云端清单 {}", pcl_manifest_url());
+    sources.push(PclProvider::new(pcl_manifest_url()));
+    // 新格式没有签名字段，只能关掉清单验签，完整性靠包体 sha256
     let updater = match builder
-        .provider(PclProvider::new(pcl_manifest_url()))
+        .provider(ChainProvider::new(sources))
         .require_signature(false)
         .manifest_url(get_manifest_url())
         .public_key(include_str!(".././keys/ed25519.pub"))

@@ -45,6 +45,10 @@ pub struct SmpConfig {
     /// 只有 L3-Owner 授权能改这个开关，改不动的环境按默认 true 走。
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    /// 局域网更新源（PCL 风格清单地址）。填了就在检查更新时优先问它，
+    /// 不通再回落到云端；留空表示只用云端。
+    #[serde(default = "default_lan_update_url")]
+    pub lan_update_url: String,
     /// 用户选择的运行模式：Some(true)=调试，Some(false)=发布，None=按构建类型默认。
     /// release 包里要真正生效还需要有效的调试授权，改了配置也没用。
     #[serde(default)]
@@ -53,6 +57,10 @@ pub struct SmpConfig {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_lan_update_url() -> String {
+    crate::update_provider::DEFAULT_LAN_UPDATE_URL.to_string()
 }
 
 impl Default for SmpConfig {
@@ -73,6 +81,7 @@ impl Default for SmpConfig {
             minimize_on_autostart: true,
             minimize_to_tray: false,
             auto_update: true,
+            lan_update_url: default_lan_update_url(),
             debug_mode: None,
         }
     }

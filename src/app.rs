@@ -195,6 +195,8 @@ impl MyApp {
             .unwrap_or(AppTheme::System);
 
         let config = load_config();
+        // 更新线程读的是这份运行时值，配置一加载就先同步过去
+        crate::update_provider::set_lan_manifest_url(&config.lan_update_url);
         cc.egui_ctx.set_theme(match app_theme {
             AppTheme::System => egui::ThemePreference::System,
             AppTheme::Light => egui::ThemePreference::Light,
