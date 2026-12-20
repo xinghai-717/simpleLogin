@@ -11,7 +11,7 @@ pub use client::{
 };
 
 pub use config::{
-    SmpConfig, load_config, save_config,
+    SmpConfig, load_config, save_config, DEFAULT_LAN_UPDATE_URL,
 };
 
 pub use credential::{

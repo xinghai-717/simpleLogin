@@ -32,7 +32,7 @@ const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
 ///
 /// 局域网里有这台机器时根本不需要出公网，检查更新和下载都快得多；
 /// 所以它排在云端之前，只在它不通的时候才回落到云端。
-pub const DEFAULT_LAN_UPDATE_URL: &str = simple_login::smp::config::DEFAULT_LAN_UPDATE_URL;
+pub const DEFAULT_LAN_UPDATE_URL: &str = simple_login::smp::DEFAULT_LAN_UPDATE_URL;
 
 /// 运行时生效的局域网源：启动和设置页保存时写入，更新线程读
 static LAN_MANIFEST: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
