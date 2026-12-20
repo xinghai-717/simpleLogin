@@ -463,6 +463,10 @@ impl AdminState {
 
     /// 打开「删除管理员账户」：不指定就删当前登录的那个（#25）
     pub fn open_delete(&mut self, username: Option<&str>) {
+        // 不指定删谁就是「删我自己」，授权会话没有自己，直接不认
+        if username.is_none() && self.license_session() {
+            return;
+        }
         let target = username
             .map(|name| name.to_string())
             .or_else(|| {
@@ -570,6 +574,11 @@ impl AdminState {
     }
 
     pub fn open_change(&mut self, username: Option<&str>) {
+        // 授权会话里没有「本人账户」这个概念，界面上也不给入口；
+        // 真被调到就当没这回事，免得把授权者的名字灌进表单
+        if username.is_none() && self.license_session() {
+            return;
+        }
         self.change.clear();
         // 授权文件登录时 active_user 是「授权:张三」这种虚身份，
         // 这里回落到真正的管理员账号，免得用户还得自己敲名字

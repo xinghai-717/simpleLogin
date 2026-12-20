@@ -335,8 +335,13 @@ impl SettingsPage {
                 resp.on_hover_text("需要先导入 L2-Admin 或更高等级的授权文件");
             }
 
-            // 改自己密码不该要 L3：只要是登录状态就允许
-            if admin.authenticated() && ui.button("更改管理员账户").clicked() {
+            // 改自己密码不该要 L3：只要是登录状态就允许。
+            // 授权文件登录时藏起来：那种会话没有真实的账户名，改什么都会错位，
+            // 要改谁去「管理管理员账户」里挑
+            if admin.authenticated()
+                && !admin.license_session()
+                && ui.button("更改管理员账户").clicked()
+            {
                 admin.open_change(None);
             }
         });
@@ -348,14 +353,17 @@ impl SettingsPage {
                     if ui.button("退出登录").clicked() {
                         admin.logout();
                     }
-                    let label =
-                        egui::RichText::new("删除账户").color(egui::Color32::from_rgb(214, 69, 65));
-                    if ui
-                        .add(egui::Button::new(label))
-                        .on_hover_text("只删当前登录的这个管理员账户")
-                        .clicked()
-                    {
-                        admin.open_delete(None);
+                    // 授权登录没有「当前账户」，删除入口同样收起来
+                    if !admin.license_session() {
+                        let label = egui::RichText::new("删除账户")
+                            .color(egui::Color32::from_rgb(214, 69, 65));
+                        if ui
+                            .add(egui::Button::new(label))
+                            .on_hover_text("只删当前登录的这个管理员账户")
+                            .clicked()
+                        {
+                            admin.open_delete(None);
+                        }
                     }
                 } else if ui.button("登录管理员账户").clicked() {
                     admin.open_login();
