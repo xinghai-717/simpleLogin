@@ -166,6 +166,14 @@ fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     if let Some(err) = &admin.login.error {
         ui.add_space(4.0);
         ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        // 密码错了才需要这条出路，用户名打错这种自己改就行
+        if err.contains("用户名或密码错误") {
+            ui.label(
+                egui::RichText::new("如果忘记管理员账户密码,请联系xinghai_717@outlook.com")
+                    .small()
+                    .weak(),
+            );
+        }
     }
 
     ui.add_space(14.0);
