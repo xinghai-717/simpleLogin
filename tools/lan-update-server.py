@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import logging
 import os
@@ -431,10 +432,39 @@ class Mirror:
 class MirrorHandler(BaseHTTPRequestHandler):
     server_version = "SimpleLoginLANMirror/1.0"
     protocol_version = "HTTP/1.1"
+    _last_tls_warn = 0.0
 
     # 请求日志太吵，走我们自己的 log
     def log_message(self, fmt: str, *args) -> None:
         log.debug("%s - %s", self.address_string(), fmt % args)
+
+    def handle_one_request(self) -> None:
+        """识别「用 https 访问明文端口」的情况。
+
+        浏览器开了「仅 HTTPS 模式」时会自动把 http:// 升级成 https://，
+        发过来的就是 TLS 握手（首字节 0x16）。我们对它回明文，客户端解析失败，
+        报的就是那句「SSL 接收到一个超出最大准许长度的记录」。这里提前认出并记日志。
+        """
+        try:
+            first = self.rfile.peek(1)[:1]
+        except (AttributeError, OSError):
+            first = b""
+        if first == b"\x16":
+            now = time.time()
+            if now - MirrorHandler._last_tls_warn > 10:
+                MirrorHandler._last_tls_warn = now
+                log.warning(
+                    "有客户端用 HTTPS 访问明文端口（来自 %s），请改成 http:// —— "
+                    "浏览器「仅 HTTPS 模式」要把这个地址加进例外",
+                    self.client_address[0],
+                )
+            try:
+                self.wfile.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            except OSError:
+                pass
+            self.close_connection = True
+            return
+        super().handle_one_request()
 
     @property
     def mirror(self) -> Mirror:
@@ -463,9 +493,12 @@ class MirrorHandler(BaseHTTPRequestHandler):
         elif path == "/simplelogin.exe":
             self._send_exe(head)
         elif path in ("/", "/index.html"):
-            self._json({"service": APP_NAME, "version": self.mirror.version,
-                        "endpoints": ["/latest.json", "/simple_login", "/simplelogin.exe"]},
-                       200, head)
+            if "text/html" in (self.headers.get("Accept") or ""):
+                self._html(self._index_html(), 200, head)
+            else:
+                self._json({"service": APP_NAME, "version": self.mirror.version,
+                            "endpoints": ["/latest.json", "/simple_login", "/simplelogin.exe"]},
+                           200, head)
         else:
             self.send_error(404, "Not Found")
 
@@ -479,6 +512,40 @@ class MirrorHandler(BaseHTTPRequestHandler):
         self.end_headers()
         if not head:
             self.wfile.write(body)
+
+    def _index_html(self) -> str:
+        """给浏览器看的自检页：地址对了没有、有没有下到包，一眼能看出"""
+        snap = self.mirror.snapshot()
+        size = "还没下载"
+        if self.mirror.exe_path.exists():
+            size = f"{self.mirror.exe_path.stat().st_size / 1048576:.1f} MB"
+        version = html.escape(str(snap["version"] or "未知"))
+        status = html.escape(str(snap["status"]))
+        return f"""<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<title>SimpleLogin 局域网更新镜像</title>
+<body style="font:14px/1.7 system-ui,-apple-system,'Microsoft YaHei';max-width:660px;margin:40px auto;padding:0 16px;color:#222">
+<h2 style="margin-bottom:4px">SimpleLogin 局域网更新镜像</h2>
+<p style="margin-top:0;color:#666">版本 <b>{version}</b> · 状态：{status} · 安装包：{size}</p>
+<p style="background:#fff4f4;border-left:3px solid #d33;padding:10px 12px">
+本服务只提供 <b>http://</b>，不要用 https://。浏览器的「仅 HTTPS 模式」会自动升级协议，
+需要把这个地址加进例外（Firefox：设置 → 隐私与安全 → 仅 HTTPS 模式 → 管理例外）。</p>
+<ul style="padding-left:20px">
+<li><a href="/simple_login">/simple_login</a> — PCL 风格清单</li>
+<li><a href="/latest.json">/latest.json</a> — 客户端更新清单</li>
+<li><a href="/simplelogin.exe">/simplelogin.exe</a> — 安装包（支持 Range 分段下载）</li>
+</ul>
+</body></html>"""
+
+    def _html(self, body: str, status: int, head: bool) -> None:
+        raw = body.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html;charset=UTF-8")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        if not head:
+            self.wfile.write(raw)
 
     def _send_exe(self, head: bool) -> None:
         path = self.mirror.exe_path
