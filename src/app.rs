@@ -178,6 +178,11 @@ fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
 }
 
 impl MyApp {
+    /// 托盘现在到底算不算能用：既要系统托盘建起来了，也要设置里开着图标
+    fn tray_active(&self) -> bool {
+        self.tray_app.is_some() && self.smp_config.minimize_to_tray
+    }
+
     pub fn new(
         cc: &eframe::CreationContext,
         fonts: egui::FontDefinitions,
@@ -418,11 +423,6 @@ impl MyApp {
 }
 
 impl eframe::App for MyApp {
-    /// 托盘现在到底算不算能用：既要系统托盘建起来了，也要设置里开着图标
-    fn tray_active(&self) -> bool {
-        self.tray_app.is_some() && self.smp_config.minimize_to_tray
-    }
-
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Linux 上托盘菜单是 GTK 信号，得在每帧把 GTK 的事件循环推一下，
         // 否则点了「显示主界面 / 退出」一点反应都没有
