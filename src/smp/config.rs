@@ -59,8 +59,13 @@ fn default_true() -> bool {
     true
 }
 
+/// 局域网镜像的默认清单地址（`tools/lan-update-server.py` 默认监听 8080）
+///
+/// 放在 lib 侧，bin 的 update_provider 也引用这一份，避免两处写死不一致。
+pub const DEFAULT_LAN_UPDATE_URL: &str = "http://10.21.127.206:8080/simple_login";
+
 fn default_lan_update_url() -> String {
-    crate::update_provider::DEFAULT_LAN_UPDATE_URL.to_string()
+    DEFAULT_LAN_UPDATE_URL.to_string()
 }
 
 impl Default for SmpConfig {

@@ -28,11 +28,11 @@ const PCL_URL_RELEASE: &str = "https://simplelogin.wrh6.qzz.io/simple_login";
 /// 调试构建指本地，跟老清单的行为保持一致
 const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
 
-/// 局域网镜像的默认清单地址（`tools/lan-update-server.py` 默认监听 8080）
+/// 局域网镜像的默认清单地址，真身在 lib 侧（配置默认值用同一份）
 ///
 /// 局域网里有这台机器时根本不需要出公网，检查更新和下载都快得多；
 /// 所以它排在云端之前，只在它不通的时候才回落到云端。
-pub const DEFAULT_LAN_UPDATE_URL: &str = "http://10.21.127.206:8080/simple_login";
+pub const DEFAULT_LAN_UPDATE_URL: &str = simple_login::smp::config::DEFAULT_LAN_UPDATE_URL;
 
 /// 运行时生效的局域网源：启动和设置页保存时写入，更新线程读
 static LAN_MANIFEST: std::sync::OnceLock<std::sync::Mutex<String>> = std::sync::OnceLock::new();
