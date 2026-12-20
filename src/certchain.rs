@@ -5,10 +5,11 @@
 //!
 //! ```text
 //! 根证书(ROOT) ──> 顶级证书(TOP) ──> L3 / L2 / L1
-//!                 L3 ──> L2 ──> L1
+//!                 L3 ──> L2 / L1
+//!                 L2 ──> L1
 //! ```
 //!
-//! 同级、越级签发一律判为非法。区间线路：一行一张证书，叶证书在前、根证书在最后。
+//! 同级、越级签发一律判为非法；L3 既可以逐级发 L2，也可以直接发 L1。区间线路：一行一张证书，叶证书在前、根证书在最后。
 //!
 //! 顺序很重要：解析时只拆 base64 和 JSON，**签名覆盖的是载荷原始字节**，
 //! 所以任何重新序列化都会让验签失败，这里一律用 `body` 而不是重新 `to_string`。
@@ -31,7 +32,8 @@ const ROOT_KEYS: &[(&str, &str)] = &[(
 /// 签发关系：某一级允许签发哪些下级
 const CHILDREN_ROOT: &[CertLevel] = &[CertLevel::Top];
 const CHILDREN_TOP: &[CertLevel] = &[CertLevel::L3, CertLevel::L2, CertLevel::L1];
-const CHILDREN_L3: &[CertLevel] = &[CertLevel::L2];
+/// L3 可以逐级发 L2，也可以直接发 L1
+const CHILDREN_L3: &[CertLevel] = &[CertLevel::L2, CertLevel::L1];
 const CHILDREN_L2: &[CertLevel] = &[CertLevel::L1];
 const CHILDREN_NONE: &[CertLevel] = &[];
 
