@@ -100,6 +100,13 @@ pub fn run_update_worker(
         return;
     };
 
+    // 每次检查更新（自动、手动都走这个线程）顺手把云端证书黑名单拉一遍，
+    // 拉黑之后最多等一次更新检查就能生效；拉不到只是没更新到，不影响更新检查本身
+    match simple_login::banlist::fetch() {
+        Ok(list) => tracing::info!("证书黑名单已刷新：{} 条", list.entries.len()),
+        Err(e) => tracing::warn!("刷新证书黑名单失败: {e}"),
+    }
+
     let builder = match Updater::builder().current_version(env!("CARGO_PKG_VERSION")) {
         Ok(b) => b,
         Err(e) => {

@@ -83,7 +83,18 @@ fn main() {
     // 模式要在日志初始化之前定下来：日志级别跟着它走
     let boot_config = simple_login::smp::load_config();
     let license_state = simple_login::license::load();
-    simple_login::mode::init(boot_config.debug_mode, license_state.debug_unlocked());
+    // 被拉黑的证书不算授权：本地缓存里命中就不解锁调试模式（离线也拦得住）。
+    // 这里日志还没初始化，只能 eprintln 提示一句
+    let banned_license = license_state
+        .chain()
+        .and_then(simple_login::banlist::cached_hit);
+    if let Some((subject, reason, _)) = &banned_license {
+        eprintln!("授权证书已被拉黑（{subject}：{reason}），本次按未授权运行");
+    }
+    simple_login::mode::init(
+        boot_config.debug_mode,
+        license_state.debug_unlocked() && banned_license.is_none(),
+    );
 
     let _guard = logger::init_logging(log_buffer.clone());
     // 上次要是更新到一半被杀掉，程序目录里会留着 .shipup.tmp，开机顺手清掉

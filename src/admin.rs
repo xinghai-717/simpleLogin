@@ -896,6 +896,18 @@ impl AdminState {
             }
         };
 
+        // 先看这份证书是不是被拉黑了：本地缓存就够，不联网也能拦，
+        // 不然被作废的证书还能拿着授权文件登录管理员
+        if let LicenseState::Valid(license) = license::state_from_text(&text)
+            && let Some((subject, reason, by_parent)) =
+                simple_login::banlist::cached_hit(&license.chain)
+        {
+            let msg = simple_login::banlist::banned_message(&subject, &reason, by_parent);
+            tracing::warn!("授权登录被拒：{msg}");
+            toast.push(crate::widgets::ToastLevel::Error, msg);
+            return;
+        }
+
         match license::state_from_text(&text) {
             LicenseState::Valid(claims) => match claims.level() {
                 Level::L3Owner => {

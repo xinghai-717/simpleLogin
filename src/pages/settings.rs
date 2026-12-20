@@ -86,7 +86,18 @@ impl SettingsPage {
             minimize_on_autostart: config.minimize_on_autostart,
             minimize_to_tray: config.minimize_to_tray,
             auto_login_enabled: config.auto_login,
-            license: license::load(),
+            // 被拉黑的证书别显示成有效授权，按无效处理并写明原因
+            license: match license::load() {
+                state @ LicenseState::Valid(_) | state @ LicenseState::Expired(_) => {
+                    match state.chain().and_then(simple_login::banlist::cached_hit) {
+                        Some((subject, reason, by_parent)) => LicenseState::Invalid(
+                            simple_login::banlist::banned_message(&subject, &reason, by_parent),
+                        ),
+                        None => state,
+                    }
+                }
+                other => other,
+            },
             paste_text: String::new(),
             import_error: None,
             advanced_open: false,

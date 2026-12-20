@@ -68,6 +68,31 @@ pub fn cached_any() -> Option<BanList> {
     BanList::from_json(&body).ok()
 }
 
+/// 只用本地缓存判断是否被拉黑：不联网、不阻塞。
+/// 启动、登录这种不能等 4 秒的地方用它，返回 (被拉黑的主体, 原因, 是否只是上级中招)。
+pub fn cached_hit(chain: &[Cert]) -> Option<(String, String, bool)> {
+    if chain.is_empty() {
+        return None;
+    }
+    let list = cached_any()?;
+    let (cert, reason) = list.first_hit(chain)?;
+    let by_parent = chain
+        .first()
+        .map(|leaf| list.reason_for(leaf).is_none())
+        .unwrap_or(false);
+    Some((cert.payload.subject.clone(), reason.to_string(), by_parent))
+}
+
+/// 被拉黑时的统一提示，登录和导入共用一套说法
+pub fn banned_message(subject: &str, reason: &str, by_parent: bool) -> String {
+    let head = if by_parent {
+        "此证书的上级证书已被软件管理员拉黑,如您有疑问请联系软件管理员."
+    } else {
+        "您的证书已被软件管理员拉黑,如您有疑问请联系软件管理员."
+    };
+    format!("{head}（{subject}：{reason}）")
+}
+
 /// 联网拉取，成功就刷新缓存
 pub fn fetch() -> Result<BanList, String> {
     let client = reqwest::blocking::Client::builder()
