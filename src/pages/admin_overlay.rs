@@ -95,7 +95,13 @@ fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
     if let Some(err) = &admin.delete.error {
         ui.add_space(4.0);
-        ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        // 报错里也会带上那句确认文字，一样不许选中复制
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(err.as_str()).color(egui::Color32::from_rgb(214, 69, 65)),
+            )
+            .selectable(false),
+        );
     }
 
     ui.add_space(12.0);
