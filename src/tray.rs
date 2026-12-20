@@ -1,3 +1,4 @@
+use eframe::egui;
 use image::GenericImageView;
 use tray_icon::{
     menu::{Menu, MenuItem, MenuEvent},
