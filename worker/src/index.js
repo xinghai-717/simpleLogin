@@ -1,0 +1,193 @@
+/**
+ * SimpleLogin 更新代理 + PCL 风格清单
+ *
+ * GET /last.json        -> 原样代理仓库里的 latest.json
+ * GET /simple_login     -> 把 latest.json 翻译成 { code, data } 的 PCL 格式
+ * GET /simplelogin.exe  -> 流式代理 GitHub Release 里的 exe（支持 Range / HEAD）
+ * 其他路径              -> 404
+ */
+
+// 清单数据源，默认走 GitHub raw，避免 Worker 反向请求同 zone 域名
+const DEFAULT_MANIFEST_URL =
+  'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/latest.json';
+
+// 客户端按这个 key 取包，和 shipup 的 target triple 一致
+const TARGET = 'x86_64-pc-windows-msvc';
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders() });
+    }
+
+    switch (url.pathname) {
+      case '/last.json':
+        return proxyManifest(env);
+      case '/simple_login':
+        return pclManifest(env);
+      case '/simplelogin.exe':
+        return proxyExe(request, env);
+      default:
+        return new Response('Not Found', { status: 404 });
+    }
+  }
+};
+
+// ==========================================
+// 1. 原样代理 latest.json
+// ==========================================
+async function proxyManifest(env) {
+  const { text, error } = await fetchManifestText(env);
+  if (error) return error;
+
+  return new Response(text, {
+    status: 200,
+    headers: {
+      'Content-Type': 'application/json;charset=UTF-8',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-cache'
+    }
+  });
+}
+
+// ==========================================
+// 2. 翻译成 PCL 风格清单
+// ==========================================
+async function pclManifest(env) {
+  const { text, error } = await fetchManifestText(env);
+  if (error) return error;
+
+  let manifest;
+  try {
+    manifest = JSON.parse(text);
+  } catch (e) {
+    return json({ code: -1, message: `更新清单不是合法 JSON: ${e.message}` }, 502);
+  }
+
+  const packages = manifest.packages || {};
+  const pkg = packages[TARGET] || Object.values(packages)[0];
+  if (!manifest.version || !pkg || !pkg.url) {
+    return json({ code: -1, message: '更新清单缺少 version 或 packages' }, 502);
+  }
+
+  const data = {
+    version_name: 'Releases',
+    version: String(manifest.version),
+    sha256: String(pkg.checksum || '').replace(/^sha256:/i, ''),
+    release_note: manifest.notes || '',
+    url: pkg.url,
+    force_update: Boolean(manifest.force_update)
+  };
+
+  return json({ code: 0, data });
+}
+
+// 拉清单文本，失败直接给好 Response
+async function fetchManifestText(env) {
+  try {
+    const resp = await fetch(env.SOURCE_URL || DEFAULT_MANIFEST_URL, {
+      // 不吃 CDN 缓存，跟着发版走
+      cf: { cacheTtl: 0, cacheEverything: false },
+      headers: { 'cache-control': 'no-cache' }
+    });
+
+    if (!resp.ok) {
+      return {
+        error: new Response(JSON.stringify({ code: -1, message: `更新清单返回 ${resp.status}` }), {
+          status: 502,
+          headers: jsonHeaders()
+        })
+      };
+    }
+
+    return { text: await resp.text() };
+  } catch (e) {
+    return {
+      error: new Response(JSON.stringify({ code: -1, message: `读取更新清单失败: ${e.message}` }), {
+        status: 502,
+        headers: jsonHeaders()
+      })
+    };
+  }
+}
+
+// ==========================================
+// 3. 流式代理 simplelogin.exe
+// ==========================================
+async function proxyExe(request, env) {
+  const cache = caches.default;
+  const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup', request);
+  let assetUrl = '';
+
+  let cached = await cache.match(cacheKey);
+  if (cached) {
+    assetUrl = await cached.text();
+  } else {
+    const resp = await fetch('https://api.github.com/repos/xinghai-717/simpleLogin/releases/latest', {
+      headers: {
+        'User-Agent': 'Cloudflare-Worker-Update-Proxy',
+        'Accept': 'application/vnd.github.v3+json',
+        'Authorization': `Bearer ${env.GITHUB_TOKEN}`
+      }
+    });
+    if (!resp.ok) {
+      return new Response(`GitHub API Error: ${resp.status} - ${await resp.text()}`, { status: 502 });
+    }
+    const data = await resp.json();
+    const asset = (data.assets || []).find((a) => a.name === 'simplelogin.exe');
+    if (!asset) return new Response('Release 里没有 simplelogin.exe', { status: 502 });
+    assetUrl = asset.browser_download_url;
+    await cache.put(
+      cacheKey,
+      new Response(assetUrl, {
+        headers: { 'Cache-Control': 'max-age=60' }
+      })
+    );
+  }
+
+  const fwd = new Headers();
+  for (const h of ['range', 'if-range', 'if-none-match', 'if-modified-since']) {
+    const v = request.headers.get(h);
+    if (v) fwd.set(h, v);
+  }
+
+  const file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
+  if (!file.ok && file.status !== 206) {
+    return new Response('File not found on GitHub', { status: file.status });
+  }
+
+  const outHeaders = new Headers(file.headers);
+  outHeaders.set('Access-Control-Allow-Origin', '*');
+  outHeaders.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
+
+  return new Response(request.method === 'HEAD' ? null : file.body, {
+    status: file.status,
+    statusText: file.statusText,
+    headers: outHeaders
+  });
+}
+
+// ==========================================
+// 小工具
+// ==========================================
+function corsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+    'Access-Control-Allow-Headers': '*'
+  };
+}
+
+function jsonHeaders() {
+  return {
+    'Content-Type': 'application/json;charset=UTF-8',
+    'Access-Control-Allow-Origin': '*',
+    'Cache-Control': 'no-cache'
+  };
+}
+
+function json(obj, status = 200) {
+  return new Response(JSON.stringify(obj), { status, headers: jsonHeaders() });
+}

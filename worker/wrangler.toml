@@ -1,0 +1,24 @@
+# 更新代理 Worker（Cloudflare）
+#
+# 代码改动后推到 master（且只改 worker/** 时）由 .github/workflows/deploy-worker.yml
+# 调 wrangler 部署，不需要在本地装 wrangler。
+#
+# name 必须和线上已有的 Worker 同名，否则会新建一个空的、还把自定义域抢过去。
+# 线上对应的域名是 simplelogin.wrh6.qzz.io，先到面板确认 Worker 名字再改这里。
+name = "simplelogin"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# 域名绑定留在面板（Workers → 该 Worker → Settings → Domains & Routes）。
+# 这里不写 routes，wrangler 只更新代码，已有的自定义域不会被解绑；
+# 写死在配置里反而容易和面板上的绑定撞车，报 "domain is already in use"。
+
+# 清单源地址。留空就用 src/index.js 里的默认值
+# （https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/latest.json）。
+# 想临时切到备用清单，把下面这行解开填新地址即可。
+[vars]
+# SOURCE_URL = "https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/latest.json"
+
+# GITHUB_TOKEN 是 secret，别写进这个文件（会被提交进 git）。
+# 它在面板 Workers → 该 Worker → Settings → Variables and Secrets 里加，
+# 类型选 Secret，值是 GitHub PAT（public repo 只读权限就够）。
