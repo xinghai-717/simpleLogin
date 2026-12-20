@@ -602,6 +602,15 @@ impl SettingsPage {
                     is_l3,
                     egui::TextEdit::singleline(&mut lan_url)
                         .desired_width(300.0)
+                        // 中文字体的字形在 galley 里天生靠下（上面空 8px、下面空 1px），
+                        // 默认 margin 上下各 2 会让白框变成「上留 10、下留 3」。
+                        // 上边收成 0、下边给 7，白框上下各留 8，字才算真居中
+                        .margin(egui::Margin {
+                            left: 8,
+                            right: 8,
+                            top: 0,
+                            bottom: 7,
+                        })
                         .hint_text("http://192.168.1.2:8080/simple_login"),
                 )
                 .on_hover_text(
