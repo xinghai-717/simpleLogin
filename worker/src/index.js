@@ -4,12 +4,17 @@
  * GET /last.json        -> 原样代理仓库里的 latest.json
  * GET /simple_login     -> 把 latest.json 翻译成 { code, data } 的 PCL 格式
  * GET /simplelogin.exe  -> 流式代理 GitHub Release 里的 exe（支持 Range / HEAD）
+ * GET /cert/ban.json    -> 原样代理仓库里的证书黑名单 cert/ban.json
  * 其他路径              -> 404
  */
 
 // 清单数据源，默认走 GitHub raw，避免 Worker 反向请求同 zone 域名
 const DEFAULT_MANIFEST_URL =
   'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/latest.json';
+
+// 证书黑名单源，同样走 GitHub raw。改黑名单就改仓库里的 cert/ban.json
+const DEFAULT_BAN_URL =
+  'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/cert/ban.json';
 
 // 客户端按这个 key 取包，和 shipup 的 target triple 一致
 const TARGET = 'x86_64-pc-windows-msvc';
@@ -29,6 +34,8 @@ export default {
         return pclManifest(env);
       case '/simplelogin.exe':
         return proxyExe(request, env);
+      case '/cert/ban.json':
+        return proxyBan(env);
       default:
         return new Response('Not Found', { status: 404 });
     }
@@ -114,7 +121,30 @@ async function fetchManifestText(env) {
 }
 
 // ==========================================
-// 3. 流式代理 simplelogin.exe
+// 3. 原样代理证书黑名单
+// ==========================================
+async function proxyBan(env) {
+  const url = env.BAN_SOURCE_URL || DEFAULT_BAN_URL;
+  try {
+    const resp = await fetch(url, {
+      // 黑名单要能及时生效，不吃 CDN 缓存；客户端自己有 7 天本地缓存兜底
+      cf: { cacheTtl: 0, cacheEverything: false },
+      headers: { 'cache-control': 'no-cache' }
+    });
+    if (!resp.ok) {
+      return json({ code: -1, message: `黑名单返回 ${resp.status}` }, 502);
+    }
+    return new Response(await resp.text(), {
+      status: 200,
+      headers: jsonHeaders()
+    });
+  } catch (e) {
+    return json({ code: -1, message: `读取黑名单失败: ${e.message}` }, 502);
+  }
+}
+
+// ==========================================
+// 4. 流式代理 simplelogin.exe
 // ==========================================
 async function proxyExe(request, env) {
   const cache = caches.default;
