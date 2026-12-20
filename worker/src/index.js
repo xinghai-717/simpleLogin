@@ -5,6 +5,7 @@
  * GET /simple_login     -> 把 latest.json 翻译成 { code, data } 的 PCL 格式
  * GET /simplelogin.exe  -> 流式代理 GitHub Release 里的 exe（支持 Range / HEAD）
  * GET /cert/ban.json    -> 原样代理仓库里的证书黑名单 cert/ban.json
+ * GET /cert/hwid.json   -> 原样代理仓库里的签发白名单 cert/hwid.json
  * 其他路径              -> 404
  */
 
@@ -15,6 +16,10 @@ const DEFAULT_MANIFEST_URL =
 // 证书黑名单源，同样走 GitHub raw。改黑名单就改仓库里的 cert/ban.json
 const DEFAULT_BAN_URL =
   'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/cert/ban.json';
+
+// 允许签发 L2 的电脑白名单，改仓库里的 cert/hwid.json
+const DEFAULT_HWID_URL =
+  'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/cert/hwid.json';
 
 // 客户端按这个 key 取包，和 shipup 的 target triple 一致
 const TARGET = 'x86_64-pc-windows-msvc';
@@ -35,7 +40,9 @@ export default {
       case '/simplelogin.exe':
         return proxyExe(request, env);
       case '/cert/ban.json':
-        return proxyBan(env);
+        return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单');
+      case '/cert/hwid.json':
+        return proxyJsonSource(env, 'HWID_SOURCE_URL', DEFAULT_HWID_URL, '签发白名单');
       default:
         return new Response('Not Found', { status: 404 });
     }
@@ -123,23 +130,23 @@ async function fetchManifestText(env) {
 // ==========================================
 // 3. 原样代理证书黑名单
 // ==========================================
-async function proxyBan(env) {
-  const url = env.BAN_SOURCE_URL || DEFAULT_BAN_URL;
+async function proxyJsonSource(env, envKey, defaultUrl, label) {
+  const url = env[envKey] || defaultUrl;
   try {
     const resp = await fetch(url, {
-      // 黑名单要能及时生效，不吃 CDN 缓存；客户端自己有 7 天本地缓存兜底
+      // 这类名单要能及时生效，不吃 CDN 缓存；客户端自己有本地缓存兜底
       cf: { cacheTtl: 0, cacheEverything: false },
       headers: { 'cache-control': 'no-cache' }
     });
     if (!resp.ok) {
-      return json({ code: -1, message: `黑名单返回 ${resp.status}` }, 502);
+      return json({ code: -1, message: `${label}返回 ${resp.status}` }, 502);
     }
     return new Response(await resp.text(), {
       status: 200,
       headers: jsonHeaders()
     });
   } catch (e) {
-    return json({ code: -1, message: `读取黑名单失败: ${e.message}` }, 502);
+    return json({ code: -1, message: `读取${label}失败: ${e.message}` }, 502);
   }
 }
 

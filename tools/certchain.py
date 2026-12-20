@@ -35,6 +35,14 @@ note、iat、exp、max_depth。
     # 4. 检查一条链（可选 --ban 顺带查云端黑名单）
     python tools/certchain.py verify keys/bobo.lc --ban
 
+    # 5. 查本机 HWID（L3 签 L2 前要先把这台机器加进云端白名单）
+    python tools/certchain.py hwid
+
+L3 签发 L2 会把签发权往下传，所以这一步必须在被授权的电脑上做：
+工具先取本机 HWID，再问云端 `cert/hwid.json`，不在名单里就报
+「请在授权的电脑上签发」；白名单拉不到也按未授权处理。
+TOP 直签 L2、L2 签 L1 都不走这一步。
+
 私钥文件是 base64 的 32 字节种子，别提交、别走聊天工具；`keys/*.key` 已被
 .gitignore 忽略。
 """
@@ -43,8 +51,11 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import os
+import platform
+import subprocess
 import sys
 import time
 import urllib.request
@@ -58,6 +69,11 @@ KEY_ID = "2026b"
 
 # 云端黑名单：code=2 的那种 JSON
 BAN_URL = "https://simplelogin.wrh6.qzz.io/cert/ban.json"
+
+# 云端「允许签发 L2 的电脑」白名单，同样是 code=2 的 JSON。
+# L3 签 L2 属于把签发权往下传，必须限定在管理员授权的机器上，
+# 所以签发前先报本机 HWID，云端不在名单里就拒绝。
+HWID_URL = "https://simplelogin.wrh6.qzz.io/cert/hwid.json"
 
 LEVEL_LABEL = {
     "ROOT": "根证书",
@@ -277,6 +293,143 @@ def fetch_ban(url: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
+# 本机 HWID 与签发白名单
+# ---------------------------------------------------------------------------
+
+
+def _windows_machine_guid() -> str | None:
+    """Windows 安装时生成、重装系统才变的机器标识"""
+    try:
+        import winreg  # noqa: PLC0415  只有 Windows 才有
+    except ImportError:
+        return None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\Microsoft\Cryptography",
+            0,
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+        ) as key:
+            value, _ = winreg.QueryValueEx(key, "MachineGuid")
+            return str(value)
+    except OSError:
+        return None
+
+
+def _linux_machine_id() -> str | None:
+    for path in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            text = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if text:
+            return text
+    return None
+
+
+def _mac_platform_uuid() -> str | None:
+    try:
+        result = subprocess.run(
+            ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    for line in result.stdout.splitlines():
+        if "IOPlatformUUID" in line:
+            return line.split("=")[-1].strip().strip('"')
+    return None
+
+
+def machine_id() -> tuple[str, str]:
+    """本机的原始指纹和它的来源，方便排查「为什么换了机器 HWID 变了」"""
+    if sys.platform.startswith("win"):
+        value = _windows_machine_guid()
+        if value:
+            return value, "Windows MachineGuid"
+    elif sys.platform == "darwin":
+        value = _mac_platform_uuid()
+        if value:
+            return value, "macOS IOPlatformUUID"
+    else:
+        value = _linux_machine_id()
+        if value:
+            return value, "machine-id"
+    # 全都没拿到就退回主机名：换主机名会变，属于兜底
+    return platform.node() or "unknown", "主机名（兜底）"
+
+
+def local_hwid() -> str:
+    """给用户看、也写进云端白名单的机器码。
+
+    原始指纹不直接外传，先加盐哈希再取前 16 位，按 4 位分组便于核对。
+    """
+    raw, _ = machine_id()
+    digest = hashlib.sha256(f"SimpleLogin-HWID:{raw}".encode("utf-8")).hexdigest()
+    text = digest[:16].upper()
+    return "-".join(text[i:i + 4] for i in range(0, 16, 4))
+
+
+def _norm_hwid(text: str) -> str:
+    return "".join(ch for ch in text.upper() if ch.isalnum())
+
+
+def _hwid_url(explicit: str | None = None) -> str:
+    return explicit or os.environ.get("SIMPLELOGIN_HWID_URL") or HWID_URL
+
+
+def fetch_hwid_allowlist(url: str | None = None) -> set[str]:
+    """读云端白名单，返回归一化后的 HWID 集合；读不到直接抛 ChainError"""
+    target = _hwid_url(url)
+    try:
+        req = urllib.request.Request(target, headers={"User-Agent": "certchain/1"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise ChainError(
+            f"无法连接签发验证服务器（{exc}）\n地址：{target}\n"
+            "L3 签发 L2 必须在联网环境下完成，请检查网络后重试"
+        ) from exc
+
+    if data.get("code") != 2:
+        raise ChainError(f"签发验证服务器返回 code={data.get('code')}，无法确认本机是否被授权")
+
+    items = data.get("data") or {}
+    values = items.values() if isinstance(items, dict) else items
+    allowed: set[str] = set()
+    for item in values:
+        if isinstance(item, str):
+            allowed.add(_norm_hwid(item))
+        elif isinstance(item, dict):
+            for key in ("HWID", "hwid", "Key", "key"):
+                value = item.get(key)
+                if isinstance(value, str) and value.strip():
+                    allowed.add(_norm_hwid(value))
+                    break
+    return allowed
+
+
+def require_authorized_machine(url: str | None = None) -> None:
+    """L3 签 L2 之前必须确认本机在签发白名单里，否则退出"""
+    mine = local_hwid()
+    try:
+        allowed = fetch_hwid_allowlist(url)
+    except ChainError as exc:
+        raise SystemExit(f"签发被拒绝：{exc}") from exc
+
+    if _norm_hwid(mine) in allowed:
+        print(f"[校验] 本机 HWID {mine} 在云端签发白名单内")
+        return
+
+    raise SystemExit(
+        "请在授权的电脑上签发\n"
+        f"本机 HWID：{mine}\n"
+        f"白名单地址：{_hwid_url(url)}\n"
+        "如果这台电脑确实应该能签发 L2，请让软件管理员把这个 HWID 加进 cert/hwid.json"
+    )
+
+
+# ---------------------------------------------------------------------------
 # 命令
 # ---------------------------------------------------------------------------
 
@@ -379,6 +532,10 @@ def cmd_issue(args) -> int:
             f"{parent['level']} 不能签发 {level}（允许：{allowed}）"
         )
 
+    # L3 签 L2 等于把签发权往下传，必须限定在管理员授权的机器上（#21）
+    if parent["level"] == "L3" and level == "L2":
+        require_authorized_machine(getattr(args, "hwid_url", None))
+
     child_seed = os.urandom(32)
     child_pub = lg.public_key_from_seed(child_seed)
 
@@ -413,6 +570,26 @@ def cmd_issue(args) -> int:
     print(f"  私钥:   {args.key}   <- 只有本级持有者能拿到")
     print(f"  serial: {payload['serial']}")
     print(f"  有效期至: {fmt_time(payload.get('exp'))}")
+    return 0
+
+
+def cmd_hwid(args) -> int:
+    _, source = machine_id()
+    mine = local_hwid()
+    target = _hwid_url(getattr(args, "hwid_url", None))
+    print(f"本机 HWID: {mine}")
+    print(f"  指纹来源: {source}")
+    print(f"  白名单地址: {target}")
+    try:
+        allowed = fetch_hwid_allowlist(getattr(args, "hwid_url", None))
+    except ChainError as exc:
+        print(f"  云端白名单: 读取失败（{exc}）")
+        return 0
+    if _norm_hwid(mine) in allowed:
+        print(f"  云端白名单: {len(allowed)} 台设备，本机在列，可以签发 L2")
+    else:
+        print(f"  云端白名单: {len(allowed)} 台设备，本机不在列，签发 L2 会被拒绝")
+        print("  把这个 HWID 发给软件管理员，或自己写进仓库的 cert/hwid.json")
     return 0
 
 
@@ -458,6 +635,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_issue.add_argument("--note", default="", help="授权信息")
     p_issue.add_argument("--out", required=True, help="子证书链输出路径")
     p_issue.add_argument("--key", required=True, help="子证书私钥输出路径")
+    p_issue.add_argument(
+        "--hwid-url", default=None,
+        help="签发白名单地址，默认用环境变量 SIMPLELOGIN_HWID_URL 或内置云端地址",
+    )
+
+    p_hwid = sub.add_parser("hwid", help="打印本机 HWID，并检查是否在签发白名单里")
+    p_hwid.add_argument("--hwid-url", default=None, help="白名单地址，默认用云端地址")
+    p_hwid.set_defaults(func=cmd_hwid)
     p_issue.set_defaults(func=cmd_issue)
 
     p_verify = sub.add_parser("verify", help="校验一条证书链并打印结构")
