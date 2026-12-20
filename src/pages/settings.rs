@@ -592,47 +592,53 @@ impl SettingsPage {
         }
 
         // --- 局域网更新源：同网段有镜像时优先走它，检查更新和下载都不出公网 ---
+        // 用 Grid 而不是 horizontal：标签列和输入框列各自对齐到同一条竖线，
+        // 和本页其它「标签: 值」的字段看起来是一套的
         let mut lan_url = self.lan_update_url.clone();
-        ui.horizontal(|ui| {
-            ui.label("局域网更新源");
-            let resp = ui
-                .add_enabled(
-                    is_l3,
-                    egui::TextEdit::singleline(&mut lan_url)
-                        .desired_width(300.0)
-                        .hint_text("http://192.168.1.2:8080/simple_login"),
-                )
-                .on_hover_text(
-                    "填了就优先问这台镜像，2 秒连不上再回落云端；留空表示只用云端",
-                );
-            // 失焦或回车才算改完，别边打字边落盘
-            if resp.lost_focus() && lan_url.trim() != self.lan_update_url.trim() {
-                let value = lan_url.trim().to_string();
-                self.lan_update_url = value.clone();
-                smp_config.lan_update_url = value.clone();
-                crate::update_provider::set_lan_manifest_url(&value);
-                match save_config(smp_config) {
-                    Ok(_) => {
-                        tracing::info!(
-                            "局域网更新源已改为「{}」",
-                            if value.is_empty() { "关闭" } else { value.as_str() }
-                        );
-                        toast_manager.push(
-                            ToastLevel::Success,
-                            if value.is_empty() {
-                                "已关闭局域网优先，之后只用云端更新"
-                            } else {
-                                "已保存局域网更新源"
-                            },
-                        );
-                    }
-                    Err(e) => {
-                        error!("局域网更新源保存失败: {}", e);
-                        toast_manager.push(ToastLevel::Error, "保存设置失败");
+        egui::Grid::new("lan_update_source_grid")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                ui.label("局域网更新源");
+                let resp = ui
+                    .add_enabled(
+                        is_l3,
+                        egui::TextEdit::singleline(&mut lan_url)
+                            .desired_width(300.0)
+                            .hint_text("http://192.168.1.2:8080/simple_login"),
+                    )
+                    .on_hover_text(
+                        "填了就优先问这台镜像，2 秒连不上再回落云端；留空表示只用云端",
+                    );
+                ui.end_row();
+                // 失焦或回车才算改完，别边打字边落盘
+                if resp.lost_focus() && lan_url.trim() != self.lan_update_url.trim() {
+                    let value = lan_url.trim().to_string();
+                    self.lan_update_url = value.clone();
+                    smp_config.lan_update_url = value.clone();
+                    crate::update_provider::set_lan_manifest_url(&value);
+                    match save_config(smp_config) {
+                        Ok(_) => {
+                            tracing::info!(
+                                "局域网更新源已改为「{}」",
+                                if value.is_empty() { "关闭" } else { value.as_str() }
+                            );
+                            toast_manager.push(
+                                ToastLevel::Success,
+                                if value.is_empty() {
+                                    "已关闭局域网优先，之后只用云端更新"
+                                } else {
+                                    "已保存局域网更新源"
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            error!("局域网更新源保存失败: {}", e);
+                            toast_manager.push(ToastLevel::Error, "保存设置失败");
+                        }
                     }
                 }
-            }
-        });
+            });
         ui.label(
             egui::RichText::new("顺序：局域网镜像 → 云端 → 备用清单。留空即只用云端")
                 .small()
