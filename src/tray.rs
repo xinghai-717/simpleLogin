@@ -5,9 +5,8 @@ use tray_icon::{
     MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 
-use std::sync::Arc;
+#[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 /// Linux 上 tray-icon 的菜单是 GTK 对象（libappindicator 后端），
 /// 没有 gtk::init 就直接 `Menu::new()` 会 panic：GTK has not been initialized。
@@ -105,56 +104,46 @@ impl TrayApp {
     }
 }
 
-/// 让窗口重新露出来：取消最小化、显示、置前
-fn show_window(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-    ctx.request_repaint();
-}
-
-/// 托盘点「退出」：正常走 eframe 的关闭，走不通就自己走
-fn quit_now(ctx: &egui::Context, tray: &TrayApp) {
-    crate::updater::cleanup_partial_downloads();
-    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-    ctx.request_repaint();
-
-    // Close 只是往视口里塞一个「请求关闭」，eframe 还得再跑一帧才算数；
-    // 窗口藏起来之后那一帧不一定来（就是这次要修的毛病），所以自己兜个底。
-    // 先把托盘图标摘掉再退，不然 Windows 上会留个点了没反应的残影
-    std::thread::sleep(Duration::from_millis(800));
-    let _ = tray.tray_icon.set_visible(false);
-    std::process::exit(0);
+/// 托盘传来的指令。托盘图标 / 菜单都是 Rc+RefCell 的非 Send 对象，
+/// 只能在主线程碰，所以后台线程只负责把事件搬过来 + 叫醒主循环，真正的动作还在 app 里做。
+#[derive(Clone, Copy, Debug)]
+pub enum TrayCmd {
+    /// 菜单「显示主界面」
+    Show,
+    /// 菜单「退出」
+    Quit,
+    /// 左键点了托盘图标
+    IconClick,
 }
 
 /// 托盘事件泵。
 /// 窗口藏起来之后 eframe 只调 `logic` 不画帧，`LogicOutput` 里又不带重绘请求，
 /// 所以「每 200ms 醒一次」在隐藏状态等于没有：muda 塞进通道的事件一直躺着，
 /// 要等用户戳一下窗口（winit 事件把循环叫醒）才被取走，表现就是「点退出不退出」。
-/// 这里用后台线程阻塞等通道，事件一到就发视口命令 + request_repaint 叫醒主循环。
+/// 这里用后台线程阻塞等通道，事件一到就丢进 mpsc 并 request_repaint，把主循环叫醒。
 pub fn spawn_event_pump(
     ctx: egui::Context,
-    tray: Arc<TrayApp>,
-    shown_flag: Arc<AtomicBool>,
-    quitting_flag: Arc<AtomicBool>,
+    quit_id: tray_icon::menu::MenuId,
+    show_id: tray_icon::menu::MenuId,
+    tx: std::sync::mpsc::Sender<TrayCmd>,
 ) {
     let menu_ctx = ctx.clone();
-    let menu_tray = Arc::clone(&tray);
-    let menu_flag = Arc::clone(&shown_flag);
+    let menu_tx = tx.clone();
     let _ = std::thread::Builder::new()
         .name("tray-menu".into())
         .spawn(move || {
             while let Ok(event) = MenuEvent::receiver().recv() {
-                if event.id == menu_tray.quit_item.id() {
-                    // 先告诉主线程「这回是真退」，别让它再发 CancelClose 把窗口藏回去
-                    quitting_flag.store(true, Ordering::Relaxed);
-                    quit_now(&menu_ctx, &menu_tray);
+                let cmd = if event.id == quit_id {
+                    TrayCmd::Quit
+                } else if event.id == show_id {
+                    TrayCmd::Show
+                } else {
+                    continue;
+                };
+                if menu_tx.send(cmd).is_err() {
                     return;
                 }
-                if event.id == menu_tray.show_item.id() {
-                    menu_flag.store(true, Ordering::Relaxed);
-                    show_window(&menu_ctx);
-                }
+                menu_ctx.request_repaint();
             }
         });
 
@@ -170,8 +159,10 @@ pub fn spawn_event_pump(
                     ..
                 } = event
                 {
-                    shown_flag.store(true, Ordering::Relaxed);
-                    show_window(&ctx);
+                    if tx.send(TrayCmd::IconClick).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
                 }
             }
         });
