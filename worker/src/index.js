@@ -155,7 +155,8 @@ async function proxyJsonSource(env, envKey, defaultUrl, label) {
 // ==========================================
 async function proxyExe(request, env) {
   const cache = caches.default;
-  const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup', request);
+  // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
+  const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
   let assetUrl = '';
 
   let cached = await cache.match(cacheKey);
