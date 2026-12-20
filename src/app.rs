@@ -677,6 +677,7 @@ impl eframe::App for MyApp {
                 // 没有托盘图标就没法从托盘唤回窗口，这时候直接退出，别把窗口藏丢了
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
             } else {
                 // 发送 CancelClose，阻止程序退出
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -699,6 +700,13 @@ impl eframe::App for MyApp {
             }
         }
 
+        // 托盘菜单事件是从托盘线程塞进通道的，不产生窗口事件。
+        // 窗口最小化或藏起来时 eframe 会停下等事件，没人跑这一帧就一直不退出，
+        // 所以有托盘时按 200ms 定时唤醒一轮，把通道里的事件取走
+        if self.tray_app.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+
         // 处理托盘菜单点击事件
         if let Some(tray) = self.tray_app.clone()
             && let Ok(event) = MenuEvent::receiver().try_recv()
@@ -707,6 +715,7 @@ impl eframe::App for MyApp {
                 // 点击了“退出”
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
             } else if event.id == tray.show_item.id() {
                 // 点击了“显示主界面”
                 self.is_window_visible = true;
