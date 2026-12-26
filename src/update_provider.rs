@@ -240,7 +240,7 @@ fn seq_path() -> std::path::PathBuf {
             return std::path::PathBuf::from(custom);
         }
     }
-    crate::license::data_dir().join("update_seq.txt")
+    simple_login::license::data_dir().join("update_seq.txt")
 }
 
 fn load_local_seq() -> u64 {
