@@ -178,9 +178,9 @@ fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
 }
 
 impl MyApp {
-    /// 托盘现在到底算不算能用：既要系统托盘建起来了，也要设置里开着图标
+    /// 托盘到底能不能用：系统托盘建起来了就算。图标常驻，与「最小化到托盘」开关无关
     fn tray_active(&self) -> bool {
-        self.tray_app.is_some() && self.smp_config.minimize_to_tray
+        self.tray_app.is_some()
     }
 
     pub fn new(
@@ -233,9 +233,10 @@ impl MyApp {
         // 只留托盘图标。手动双击启动没有 --autostart，不受影响。
         // 没有托盘还缩到托盘就等于窗口再也找不回来，这种时候老老实实显示主界面。
         // Linux 上窗口一旦隐藏 eframe 就不再跑 logic，托盘事件没人处理，同样不能缩。
-        // 托盘图标由设置里的「托盘图标」开关控制（关掉就连图标都不建出来），
-        // 没有图标就没法从托盘唤回窗口，所以下面所有"收进托盘"的行为都得看这个
+        // 托盘图标常驻：系统托盘建起来就一直显示。
+        // 「最小化到托盘」只管最小化按钮的行为，不再决定图标显不显示（#29）
         let tray_configured = tray_app.is_some() && config.minimize_to_tray;
+        let tray_icon_visible = tray_app.is_some();
         let start_minimized = tray_configured
             && cfg!(not(target_os = "linux"))
             && crate::autostart::launched_by_autostart()
@@ -249,8 +250,8 @@ impl MyApp {
         Self {
             tray_app,
             tray_rx,
-            // 图标开局就跟设置一致，main 里建托盘时已经按同一个值设过可见性
-            tray_icon_shown: tray_configured,
+            // 图标常驻，main 里建托盘时已经设过可见性
+            tray_icon_shown: tray_icon_visible,
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
@@ -698,8 +699,9 @@ impl eframe::App for MyApp {
 
         // 检查是否有“关闭窗口”的请求
         if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
-            if !self.tray_active() {
-                // 没有托盘图标就没法从托盘唤回窗口，这时候直接退出，别把窗口藏丢了
+            // 只有勾了「最小化到托盘」才把关闭按钮当成"收进托盘"；
+            // 没勾就按用户的意图直接退出，别让窗口藏起来找不到
+            if !self.tray_active() || !self.smp_config.minimize_to_tray {
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 ctx.request_repaint();
@@ -725,7 +727,8 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 设置里的「托盘图标」开关变了就立刻跟着显示/隐藏，别等下次启动
+        // 托盘图标常驻，正常情况下一开始就是显示的；这里只在托盘刚建好、
+        // 或者平台把图标吞掉之后对齐一次
         let want_tray_icon = self.tray_active();
         if want_tray_icon != self.tray_icon_shown {
             if let Some(tray) = &self.tray_app {

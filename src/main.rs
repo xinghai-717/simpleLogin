@@ -127,8 +127,8 @@ fn main() {
     let cfg_at_start = simple_login::smp::load_config();
     let tray_app = match tray::TrayApp::new() {
         Ok(tray) => {
-            // 设置里的「托盘图标」没开就根本别露出图标，只有开关打开时才显示
-            if let Err(e) = tray.tray_icon.set_visible(cfg_at_start.minimize_to_tray) {
+            // 托盘图标常驻：建起来就显示，跟「最小化到托盘」开关无关
+            if let Err(e) = tray.tray_icon.set_visible(true) {
                 tracing::warn!("初始化托盘图标可见性失败: {e}");
             }
             Some(Arc::new(tray))
