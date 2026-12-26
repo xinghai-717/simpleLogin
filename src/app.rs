@@ -699,9 +699,10 @@ impl eframe::App for MyApp {
 
         // 检查是否有“关闭窗口”的请求
         if ctx.input(|i| i.viewport().close_requested()) && !self.is_quitting {
-            // 只有勾了「最小化到托盘」才把关闭按钮当成"收进托盘"；
-            // 没勾就按用户的意图直接退出，别让窗口藏起来找不到
-            if !self.tray_active() || !self.smp_config.minimize_to_tray {
+            // 关窗口一律收进托盘，跟「最小化到托盘」勾不勾无关（#29）；
+            // 只有托盘根本没建起来（Linux 缺 appindicator）才真的退出，
+            // 否则窗口藏起来就再也叫不回来了。退出软件走托盘菜单的「退出」
+            if !self.tray_active() {
                 self.is_quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 ctx.request_repaint();
