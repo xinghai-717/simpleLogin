@@ -44,6 +44,9 @@ pub fn is_worker_busy() -> bool {
 ///
 /// 除了更新失败/取消时调，启动和正常退出时也各调一次：
 /// 更新途中从托盘点「退出」、或者进程被硬杀，线程里的那次清理根本执行不到。
+///
+/// 注意 `.shipup.history`（回滚历史）和 `.shipup.state`（更新状态）**不在这里清**：
+/// 它们是 shipup 的持久数据，删掉会丢掉回滚能力，还可能让启动自检误判崩溃循环。
 pub fn cleanup_partial_downloads() {
     let mut removed = 0usize;
 
@@ -56,11 +59,12 @@ pub fn cleanup_partial_downloads() {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
                     let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                    // 半截包、续传切片、旧 exe 备份，
-                    // 以及解压用的沙箱目录（shipup_sandbox_<pid>_<ts>，里面还有 .shipup_decompressed.tar）
+                    // 半截包、续传切片，以及解压用的沙箱目录
+                    // （shipup_sandbox_<pid>_<ts>，里面还有 .shipup_decompressed.tar）。
+                    // *.shipup.old 交给上面的 cleanup_old_backups()：它会跳过被
+                    // .shipup.history 接管、还能用来回滚的备份，这里无脑删会把回滚搞坏
                     let stale = name.ends_with(".shipup.tmp")
                         || name.ends_with(".shipup.partial")
-                        || name.ends_with(".shipup.old")
                         || (is_dir && name.starts_with("shipup_sandbox_"));
                     if stale {
                         let result = if is_dir {
