@@ -38,20 +38,45 @@ pub fn is_worker_busy() -> bool {
 /// 留在程序目录，另外 %TEMP% 下还会留下 shipup_installer_* 目录。这些文件没有用处，
 /// 只会占地方，也不该让用户自己去删。
 ///
+/// Windows 上原地替换还会把旧 exe 改名成 `simplelogin.exe.<version>.shipup.old`
+/// 留着，等新进程起来再删。shipup 有专门的入口 `cleanup_old_backups()`，
+/// 必须在启动时主动调一次，否则这些 `.old` 会一直堆在程序目录里。
+///
 /// 除了更新失败/取消时调，启动和正常退出时也各调一次：
 /// 更新途中从托盘点「退出」、或者进程被硬杀，线程里的那次清理根本执行不到。
 pub fn cleanup_partial_downloads() {
     let mut removed = 0usize;
+
+    // 先让 shipup 自己收旧 exe 备份（Windows 的 *.shipup.old、macOS 的 .old bundle）
+    shipup::cleanup_old_backups();
 
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_string();
-                    if name.ends_with(".shipup.tmp") || name.ends_with(".shipup.partial") {
-                        if std::fs::remove_file(entry.path()).is_ok() {
-                            tracing::info!("已清理未完成的更新包: {}", name);
-                            removed += 1;
+                    let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    // 半截包、续传切片、旧 exe 备份，
+                    // 以及解压用的沙箱目录（shipup_sandbox_<pid>_<ts>，里面还有 .shipup_decompressed.tar）
+                    let stale = name.ends_with(".shipup.tmp")
+                        || name.ends_with(".shipup.partial")
+                        || name.ends_with(".shipup.old")
+                        || (is_dir && name.starts_with("shipup_sandbox_"));
+                    if stale {
+                        let result = if is_dir {
+                            std::fs::remove_dir_all(entry.path())
+                        } else {
+                            std::fs::remove_file(entry.path())
+                        };
+                        match result {
+                            Ok(_) => {
+                                tracing::info!("已清理更新残留: {}", name);
+                                removed += 1;
+                            }
+                            Err(e) => {
+                                // 文件被占用 / 没有写权限，别静默吞掉，留个日志方便排查
+                                tracing::warn!("清理更新残留失败 {}: {e}", name);
+                            }
                         }
                     }
                 }
@@ -62,9 +87,25 @@ pub fn cleanup_partial_downloads() {
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("shipup_installer_") && std::fs::remove_dir_all(entry.path()).is_ok() {
-                tracing::info!("已清理更新临时目录: {}", name);
-                removed += 1;
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let stale = name.starts_with("shipup_installer_")
+                || name.starts_with("shipup_sandbox_")
+                || name.ends_with(".shipup.tmp")
+                || name.ends_with(".shipup.partial");
+            if !stale {
+                continue;
+            }
+            let result = if is_dir {
+                std::fs::remove_dir_all(entry.path())
+            } else {
+                std::fs::remove_file(entry.path())
+            };
+            match result {
+                Ok(_) => {
+                    tracing::info!("已清理更新临时文件: {}", name);
+                    removed += 1;
+                }
+                Err(e) => tracing::warn!("清理更新临时文件失败 {}: {e}", name),
             }
         }
     }
