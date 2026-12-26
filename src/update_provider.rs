@@ -218,8 +218,252 @@ impl ReleaseProvider for PclProvider {
     }
 }
 
-/// 把 PCL 风格 JSON 翻译成 shipup 的 Manifest
-fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
+/// 更新清单签名载荷的固定前缀。
+///
+/// Rust 与 `tools/sign_manifest.py` 两边必须**一字不差**，否则签出来的东西客户端不认。
+/// 载荷刻意不含 `url`：局域网镜像会把包地址改写成内网地址，而 sha256 已经把包内容锁死了。
+pub(crate) const SIG_PREFIX: &str = "SimpleLogin-Update:v1";
+
+/// 内置更新公钥（base64 的 32 字节 Ed25519 公钥）。
+///
+/// 对应的私钥只在发布者本机（`keys/ed25519.key`），CI 与仓库都不碰——
+/// 这样即使 GitHub 被攻破、有人发了个恶意 Release，也签不出能过验的清单。
+const UPDATE_PUBKEY_B64: &str = include_str!("../keys/ed25519.pub");
+
+/// 本地记住的清单序号，用来挡住「把清单换回旧版本」的重放
+///
+/// 环境变量 `SIMPLELOGIN_UPDATE_SEQ` 可以指定其它路径，测试和排查时用。
+fn seq_path() -> std::path::PathBuf {
+    if let Ok(custom) = std::env::var("SIMPLELOGIN_UPDATE_SEQ") {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return std::path::PathBuf::from(custom);
+        }
+    }
+    crate::license::data_dir().join("update_seq.txt")
+}
+
+fn load_local_seq() -> u64 {
+    std::fs::read_to_string(seq_path())
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+}
+
+fn remember_seq(seq: u64) {
+    if seq == 0 {
+        return;
+    }
+    let path = seq_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(path, seq.to_string());
+}
+
+/// 拼出待签名文本。字段顺序固定，空值统一写 `-`
+fn update_payload(version: &str, sha256: &str, force: bool, expires: &str, seq: u64) -> String {
+    let expires = if expires.trim().is_empty() { "-" } else { expires.trim() };
+    format!(
+        "{SIG_PREFIX}\nversion:{version}\nsha256:{sha256}\nforce:{}\nexpires:{expires}\nseq:{seq}",
+        u8::from(force)
+    )
+}
+
+/// 用内置公钥验清单签名；解不开、对不上都当安全事件处理
+fn verify_update_sig(payload: &str, sig_b64: &str, pubkey_b64: &str) -> shipup::Result<()> {
+    use base64::Engine as _;
+    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+
+    let engine = base64::engine::general_purpose::STANDARD;
+    let pk_raw = engine
+        .decode(pubkey_b64.trim())
+        .map_err(|e| shipup::UpdateError::ManifestParse(format!("内置更新公钥不是合法 base64: {e}")))?;
+    let pk_bytes: [u8; 32] = pk_raw
+        .as_slice()
+        .try_into()
+        .map_err(|_| shipup::UpdateError::ManifestParse("内置更新公钥长度不是 32 字节".to_string()))?;
+    let key = VerifyingKey::from_bytes(&pk_bytes)
+        .map_err(|e| shipup::UpdateError::ManifestParse(format!("内置更新公钥无效: {e}")))?;
+
+    let sig_raw = engine
+        .decode(sig_b64.trim())
+        .map_err(|_| shipup::UpdateError::InvalidSignature)?;
+    let sig = Signature::from_slice(&sig_raw).map_err(|_| shipup::UpdateError::InvalidSignature)?;
+
+    key.verify_strict(payload.as_bytes(), &sig)
+        .map_err(|_| shipup::UpdateError::InvalidSignature)
+}
+
+/// 把 `2026-12-20T13:40:53Z` 这种时间转成 Unix 秒；解析不了就当没写时效
+fn parse_rfc3339_secs(text: &str) -> Option<i64> {
+    let s = text.trim();
+    if s.len() < 19 {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let minute: i64 = s.get(14..16)?.parse().ok()?;
+    let second: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // 公历转天数（Howard Hinnant 的 civil_from_days 反算）
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+/// 从清单里抠出来的更新信息，PCL 与 shipup 两种格式都归一到这一份
+struct RawUpdate {
+    version: String,
+    sha256: String,
+    url: String,
+    notes: String,
+    force: bool,
+    /// 清单签名，必须存在
+    sig: String,
+    /// 清单有效期（空表示不限）
+    expires: String,
+    /// 清单序号，用于防重放
+    seq: Option<u64>,
+    /// shipup 包体自带的签名，有就原样传给 shipup
+    package_sig: String,
+}
+
+fn json_bool(value: Option<&serde_json::Value>) -> bool {
+    match value {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        Some(serde_json::Value::String(s)) => {
+            matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        _ => false,
+    }
+}
+
+fn json_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    match value {
+        Some(serde_json::Value::Number(n)) => n.as_u64(),
+        Some(serde_json::Value::String(s)) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
+    // 端点上也允许直接挂老的 last.json（shipup 原生格式）
+    if root.get("data").is_none() {
+        let version = root.get("version").map(json_to_text).unwrap_or_default();
+        let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+        if version.is_empty() {
+            return Err(shipup::UpdateError::ManifestParse("更新清单缺少 version".to_string()));
+        }
+        let packages = root
+            .get("packages")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| shipup::UpdateError::ManifestParse("更新清单缺少 packages".to_string()))?;
+        let target = shipup::current_target_triple();
+        let pkg = packages
+            .get(target)
+            .or_else(|| packages.values().next())
+            .ok_or_else(|| shipup::UpdateError::ManifestParse("更新清单里没有可用的包".to_string()))?;
+
+        let url = pkg.get("url").map(json_to_text).unwrap_or_default().trim().to_string();
+        if url.is_empty() {
+            return Err(shipup::UpdateError::ManifestParse("更新清单缺少 url".to_string()));
+        }
+        let sha256 = pkg
+            .get("checksum")
+            .map(json_to_text)
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches("sha256:")
+            .to_ascii_lowercase();
+        if sha256.is_empty() {
+            return Err(shipup::UpdateError::ManifestParse("更新清单缺少 checksum".to_string()));
+        }
+
+        return Ok(RawUpdate {
+            version,
+            sha256,
+            url,
+            notes: clean_note(&root.get("notes").map(json_to_text).unwrap_or_default()),
+            force: json_bool(root.get("force_update")),
+            sig: root.get("sig").map(json_to_text).unwrap_or_default().trim().to_string(),
+            expires: root.get("expires_at").map(json_to_text).unwrap_or_default().trim().to_string(),
+            seq: json_u64(root.get("version_seq")),
+            package_sig: pkg
+                .get("signature")
+                .map(json_to_text)
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
+        });
+    }
+
+    let data = root
+        .get("data")
+        .ok_or_else(|| shipup::UpdateError::ManifestParse("更新清单缺少 data 字段".to_string()))?;
+
+    let version = data.get("version").map(json_to_text).unwrap_or_default();
+    let version = version.trim().trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse("更新清单缺少 version".to_string()));
+    }
+
+    let url = data
+        .get("url")
+        .or_else(|| data.get("download_url"))
+        .map(json_to_text)
+        .unwrap_or_default();
+    let url = url.trim().to_string();
+    if url.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse("更新清单缺少 url".to_string()));
+    }
+
+    let sha256 = data
+        .get("sha256")
+        .map(json_to_text)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("sha256:")
+        .to_ascii_lowercase();
+    if sha256.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse("更新清单缺少 sha256".to_string()));
+    }
+
+    Ok(RawUpdate {
+        version,
+        sha256,
+        url,
+        notes: clean_note(&data.get("release_note").map(json_to_text).unwrap_or_default()),
+        force: json_bool(data.get("force_update").or_else(|| data.get("force"))),
+        sig: data
+            .get("sig")
+            .map(json_to_text)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        expires: data
+            .get("expires_at")
+            .map(json_to_text)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        seq: json_u64(data.get("version_seq")),
+        package_sig: String::new(),
+    })
+}
+
+/// 把清单翻译成 shipup 的 Manifest，并强制验签
+fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<Manifest> {
     let root: serde_json::Value = serde_json::from_str(body)
         .map_err(|e| shipup::UpdateError::ManifestParse(format!("更新清单不是合法 JSON: {e}")))?;
 
@@ -236,91 +480,79 @@ fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
         }
     }
 
-    // 端点上也允许直接挂老的 last.json，认出来就按原样用
-    if root.get("data").is_none() {
-        return Manifest::from_json_str(body);
-    }
+    let raw = read_raw_update(&root)?;
 
-    let data = root.get("data").ok_or_else(|| {
-        shipup::UpdateError::ManifestParse("更新清单缺少 data 字段".to_string())
-    })?;
-
-    let version = data
-        .get("version")
-        .map(json_to_text)
-        .unwrap_or_default();
-    let version = version.trim().trim_start_matches(['v', 'V']).to_string();
-    if version.is_empty() {
+    // 1. 必须有签名，且必须验得过。没签名一律拒绝，不给「降级放行」的口子
+    if raw.sig.is_empty() {
         return Err(shipup::UpdateError::ManifestParse(
-            "更新清单缺少 version".to_string(),
+            "更新清单缺少签名（sig），已拒绝本次更新".to_string(),
         ));
     }
+    let payload = update_payload(&raw.version, &raw.sha256, raw.force, &raw.expires, raw.seq.unwrap_or(0));
+    verify_update_sig(&payload, &raw.sig, pubkey_b64)?;
+    tracing::info!("更新清单签名校验通过：{}", raw.version);
 
-    let url = data
-        .get("url")
-        .or_else(|| data.get("download_url"))
-        .map(json_to_text)
-        .unwrap_or_default();
-    let url = url.trim().to_string();
-    if url.is_empty() {
-        return Err(shipup::UpdateError::ManifestParse(
-            "更新清单缺少 url".to_string(),
-        ));
+    // 2. 过了有效期的清单不认，防止有人把旧清单拿出来重放
+    if let Some(expires_at) = parse_rfc3339_secs(&raw.expires) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if now > expires_at {
+            return Err(shipup::UpdateError::ManifestExpired(raw.expires.clone()));
+        }
     }
 
-    let sha256 = data
-        .get("sha256")
-        .map(json_to_text)
-        .unwrap_or_default()
-        .trim()
-        .trim_start_matches("sha256:")
-        .to_string();
-    if sha256.is_empty() {
-        return Err(shipup::UpdateError::ManifestParse(
-            "更新清单缺少 sha256".to_string(),
-        ));
+    // 3. 序号只增不减，挡住「换个旧清单诱导回滚」
+    if let Some(remote_seq) = raw.seq {
+        let local_seq = load_local_seq();
+        if remote_seq < local_seq {
+            return Err(shipup::UpdateError::StaleManifestVersion {
+                current: local_seq,
+                remote: remote_seq,
+            });
+        }
     }
-
-    let note = data
-        .get("release_note")
-        .map(json_to_text)
-        .map(|s| clean_note(&s))
-        .unwrap_or_default();
-
-    // 可选：写了就按强制更新处理，没写就是不强制
-    let force_update = data
-        .get("force_update")
-        .or_else(|| data.get("force"))
-        .and_then(|v| match v {
-            serde_json::Value::Bool(b) => Some(*b),
-            serde_json::Value::Number(n) => Some(n.as_i64().unwrap_or(0) != 0),
-            serde_json::Value::String(s) => {
-                Some(matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes"))
-            }
-            _ => None,
-        })
-        .unwrap_or(false);
 
     let target = shipup::current_target_triple();
     // 不管服务端声明什么平台，都按当前这台机器的 target 落一条记录
-    let mut packages = serde_json::Map::new();
-    packages.insert(
-        target.to_string(),
-        serde_json::json!({
-            "url": url,
-            "checksum": format!("sha256:{sha256}"),
-            "package_type": "binary",
-        }),
-    );
+    let mut pkg = serde_json::json!({
+        "url": raw.url,
+        "checksum": format!("sha256:{}", raw.sha256),
+        "package_type": "binary",
+    });
+    if !raw.package_sig.is_empty() {
+        pkg["signature"] = serde_json::Value::String(raw.package_sig.clone());
+    }
 
-    let manifest = serde_json::json!({
-        "version": version,
-        "force_update": force_update,
-        "notes": note,
+    let mut packages = serde_json::Map::new();
+    packages.insert(target.to_string(), pkg);
+
+    let mut manifest = serde_json::json!({
+        "version": raw.version,
+        "force_update": raw.force,
+        "notes": raw.notes,
         "packages": packages,
     });
+    // 这两个字段 shipup 自己也认，带上等于多一层校验
+    if !raw.expires.is_empty() {
+        manifest["expires_at"] = serde_json::Value::String(raw.expires.clone());
+    }
+    if let Some(seq) = raw.seq {
+        manifest["version_seq"] = serde_json::Value::from(seq);
+    }
 
-    Manifest::from_json_str(&manifest.to_string())
+    let parsed = Manifest::from_json_str(&manifest.to_string())?;
+    // 走到这一步说明这份清单是可信的，记下序号，下次更旧的不认
+    if let Some(seq) = raw.seq {
+        remember_seq(seq);
+    }
+    Ok(parsed)
+}
+
+/// 用内置公钥验签的入口
+fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
+    manifest_from_json_with_key(body, UPDATE_PUBKEY_B64)
 }
 
 /// JSON 里的值可能是字符串也可能是数字，统一转成文本
@@ -348,20 +580,50 @@ fn clean_note(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use ed25519_dalek::{Signer, SigningKey};
 
-    #[test]
-    fn 解析完整清单() {
-        let body = r#"{
+    /// 测试用固定密钥对，跟内置公钥无关；验签入口允许注入公钥就是为了能自测
+    const TEST_SEED: [u8; 32] = [7u8; 32];
+
+    fn test_key() -> (SigningKey, String) {
+        let sk = SigningKey::from_bytes(&TEST_SEED);
+        let pk = base64::engine::general_purpose::STANDARD.encode(sk.verifying_key().to_bytes());
+        (sk, pk)
+    }
+
+    fn sign_cli_body(
+        sk: &SigningKey,
+        version: &str,
+        sha256: &str,
+        url: &str,
+        force: bool,
+        expires: &str,
+        seq: u64,
+    ) -> String {
+        let payload = update_payload(version, sha256, force, expires, seq);
+        let sig = base64::engine::general_purpose::STANDARD.encode(sk.sign(payload.as_bytes()).to_bytes());
+        serde_json::json!({
             "code": 0,
             "data": {
-                "version_name": "Releases",
-                "version": "2.3.0",
-                "sha256": "abc123",
+                "version": version,
+                "sha256": sha256,
                 "release_note": "<summary>更新</summary>正文",
-                "url": "https://example.com/a.exe"
+                "url": url,
+                "force_update": force,
+                "sig": sig,
+                "expires_at": expires,
+                "version_seq": seq,
             }
-        }"#;
-        let manifest = manifest_from_json(body).expect("应该能解析");
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn 解析并验签完整清单() {
+        let (sk, pk) = test_key();
+        let body = sign_cli_body(&sk, "2.3.0", "abc123", "https://example.com/a.exe", false, "", 0);
+        let manifest = manifest_from_json_with_key(&body, &pk).expect("签名对就该能解析");
         assert_eq!(manifest.version.to_string(), "2.3.0");
         assert_eq!(manifest.notes.as_deref(), Some("更新\n正文"));
         let pkg = manifest
@@ -373,24 +635,71 @@ mod tests {
 
     #[test]
     fn 版本号省略v前缀() {
-        let body = r#"{"code":0,"data":{"version":"v1.2.3","sha256":"x","url":"https://e/a.exe"}}"#;
-        let manifest = manifest_from_json(body).expect("应该能解析");
+        let (sk, pk) = test_key();
+        let body = sign_cli_body(&sk, "v1.2.3", "x", "https://e/a.exe", false, "", 0);
+        let manifest = manifest_from_json_with_key(&body, &pk).expect("应该能解析");
         assert_eq!(manifest.version.to_string(), "1.2.3");
     }
 
     #[test]
     fn code_非零要报错() {
+        let (_, pk) = test_key();
         let body = r#"{"code":1,"data":{}}"#;
-        assert!(manifest_from_json(body).is_err());
+        assert!(manifest_from_json_with_key(body, &pk).is_err());
+    }
+
+    #[test]
+    fn 缺签名必须拒绝() {
+        let (_, pk) = test_key();
+        let body = r#"{"code":0,"data":{"version":"1.2.3","sha256":"x","url":"https://e/a.exe"}}"#;
+        assert!(manifest_from_json_with_key(body, &pk).is_err());
+    }
+
+    #[test]
+    fn 包被换掉必须拒绝() {
+        let (sk, pk) = test_key();
+        let good = sign_cli_body(&sk, "1.2.3", "aaaa", "https://e/a.exe", false, "", 0);
+        // 把 sha256 改成攻击者的恶意包，签名还是原来那份
+        let tampered = good.replace("\"sha256\":\"aaaa\"", "\"sha256\":\"deadbeef\"");
+        assert!(manifest_from_json_with_key(&tampered, &pk).is_err());
     }
 
     #[test]
     fn 强制更新字段可选() {
-        let base = r#"{"code":0,"data":{"version":"1.2.3","sha256":"x","url":"https://e/a.exe"%}}"#;
-        let plain = manifest_from_json(&base.replace("%", "")).expect("应该能解析");
+        let (sk, pk) = test_key();
+        let plain = sign_cli_body(&sk, "1.2.3", "x", "https://e/a.exe", false, "", 0);
+        let plain = manifest_from_json_with_key(&plain, &pk).expect("应该能解析");
         assert!(!plain.force_update);
 
-        let forced = manifest_from_json(&base.replace("%", r#","force_update":true"#)).expect("应该能解析");
+        let forced = sign_cli_body(&sk, "1.2.3", "x", "https://e/a.exe", true, "", 0);
+        let forced = manifest_from_json_with_key(&forced, &pk).expect("应该能解析");
         assert!(forced.force_update);
+    }
+
+    #[test]
+    fn 过期清单要拒绝() {
+        let (sk, pk) = test_key();
+        let body = sign_cli_body(&sk, "9.9.9", "x", "https://e/a.exe", false, "2020-01-01T00:00:00Z", 0);
+        assert!(manifest_from_json_with_key(&body, &pk).is_err());
+    }
+
+    #[test]
+    fn 序号倒退要拒绝() {
+        let (sk, pk) = test_key();
+
+        // 用一个临时文件当序号记录，别污染真实用户目录
+        let seq_file = std::env::temp_dir().join(format!("simplelogin-seq-{}.txt", std::process::id()));
+        let _ = std::fs::write(&seq_file, "10");
+        // SAFETY: 测试里只有一个用例动这个变量，设完就还原
+        unsafe { std::env::set_var("SIMPLELOGIN_UPDATE_SEQ", &seq_file) };
+
+        let newer = sign_cli_body(&sk, "2.0.0", "x", "https://e/a.exe", false, "", 5);
+        assert!(manifest_from_json_with_key(&newer, &pk).is_err(), "5 < 本地 10，应拒绝");
+
+        let ok = sign_cli_body(&sk, "2.0.0", "x", "https://e/a.exe", false, "", 11);
+        assert!(manifest_from_json_with_key(&ok, &pk).is_ok(), "11 > 本地 10，应该放行");
+
+        unsafe { std::env::remove_var("SIMPLELOGIN_UPDATE_SEQ") };
+        let _ = std::fs::remove_file(&seq_file);
     }
 }

@@ -309,17 +309,23 @@ class Mirror:
         checksum = str(pkg.get("checksum") or "")
         if checksum.lower().startswith("sha256:"):
             checksum = checksum[7:]
-        return {
-            "code": 0,
-            "data": {
-                "version_name": "Releases",
-                "version": str(manifest.get("version")),
-                "sha256": checksum,
-                "release_note": manifest.get("notes") or "",
-                "url": exe_url,
-                "force_update": bool(manifest.get("force_update")),
-            },
+        data = {
+            "version_name": "Releases",
+            "version": str(manifest.get("version")),
+            "sha256": checksum,
+            "release_note": manifest.get("notes") or "",
+            "url": exe_url,
+            "force_update": bool(manifest.get("force_update")),
         }
+        # 签名、有效期、序号照原样带上：只改 url 不改这些，
+        # 客户端验签不看 url（sha256 已经锁死包内容）
+        if manifest.get("sig"):
+            data["sig"] = str(manifest["sig"])
+        if manifest.get("expires_at"):
+            data["expires_at"] = str(manifest["expires_at"])
+        if manifest.get("version_seq") is not None:
+            data["version_seq"] = int(manifest["version_seq"])
+        return {"code": 0, "data": data}
 
     # ---- 同步流程
 

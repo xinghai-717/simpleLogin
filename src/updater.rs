@@ -295,12 +295,31 @@ pub fn run_update_worker(
                         tracing::info!("更新已按用户要求取消");
                         let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
                     } else {
-                        let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
+                        let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e))));
                     }
                 }
             }
         }
         Ok(None) => { let _ = tx.send(UpdateMessage::State(UpdateState::UpToDate)); }
-        Err(e) => { let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string()))); }
+        Err(e) => { let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e)))); }
+    }
+}
+
+/// 把更新错误翻成用户能看懂的话。
+///
+/// 安全类失败（签名不对、清单过期、序号倒退）必须说清楚是「被拒绝」，
+/// 别让用户以为是网络波动，然后反复重试或者去关杀软。
+fn describe_update_error(err: &shipup::UpdateError) -> String {
+    match err {
+        shipup::UpdateError::InvalidSignature => {
+            "更新清单签名校验失败，已拒绝这次更新。可能是更新源被篡改，或发布方漏了签名。".to_string()
+        }
+        shipup::UpdateError::ManifestExpired(_) => {
+            "更新清单已过期，已拒绝这次更新（防止有人重放旧清单）。稍后再试，或到 Releases 手动下载。".to_string()
+        }
+        shipup::UpdateError::StaleManifestVersion { .. } => {
+            "更新清单的序号比本机记录的更旧，已拒绝（疑似重放攻击）。".to_string()
+        }
+        other => other.to_string(),
     }
 }

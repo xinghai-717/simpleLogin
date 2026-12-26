@@ -125,13 +125,26 @@ py -3.13 tools\certchain_gui.py
 cargo build --release --bin simple_login
 ```
 
-发布走仓库里的脚本，会改版本号、编译、签名、生成清单再校验一遍：
+发布分三步：改版本号、跑 Release 工作流、**在本机签清单**。
 
 ```
-release.bat 2.1.0
+# 1. 改 Cargo.toml 版本号，写 tools\release-notes\<版本>.md，提交推送
+# 2. Actions 手动跑 Release 工作流填版本号：只构建 exe 和 SHA256.txt，不签名
+# 3. 本机用离线私钥签名并提交清单
+python tools\sign_manifest.py sign --version 4.0.1 --exe dist\simplelogin.exe ^
+    --url https://simplelogin.wrh6.qzz.io/simplelogin.exe ^
+    --notes-file tools\release-notes\4.0.1.md --days 365
+python tools\sign_manifest.py verify
+git add latest.json && git commit -S -m "chore: 更新发布清单 4.0.1" && git push
 ```
 
-更新说明放在 `tools\release-notes\<版本>.md`，会被写进清单。私钥不进仓库，只在本地 `keys\ed25519.key`。
+签名私钥只在本机 `keys\ed25519.key`，**不进仓库、不进 GitHub Secret、不进 CI**。
+客户端 4.0.1 起强制校验清单的 Ed25519 签名（载荷 `SimpleLogin-Update:v1`，
+覆盖 version / sha256 / force / expires / seq），没有私钥就签不出能过验的清单——
+
+> 即使 GitHub token 泄露、有人往仓库发恶意 Release，也推不到用户机器上。
+
+清单带 `expires_at`（过期即拒）和 `version_seq`（序号只增不减），用来挡重放旧版本。
 
 CI 只做兜底：推 master 编 debug 包（顺带编一遍 license-gen）。发版在 Actions 里手动跑
 Release 工作流并填版本号，构建在 master 上进行、tag 由 action 创建，这样发版缓存能跨版本复用。

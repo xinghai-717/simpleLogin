@@ -25,7 +25,7 @@ env:
 
 jobs:
   release:
-    name: 构建、签名并发布
+    name: 构建并发布（清单由本机签名）
     runs-on: windows-latest
     steps:
       - name: 检出代码
@@ -105,62 +105,14 @@ jobs:
             dist/SHA256.txt
           fail_on_unmatched_files: true
 
-      - name: 缓存 shipup-cli
-        id: shipup
-        uses: actions/cache@v4
-        with:
-          path: ~/.cargo/bin/shipup-cli.exe
-          key: shipup-cli-0.5.1
-
-      - name: 安装 shipup-cli
-        if: steps.shipup.outputs.cache-hit != 'true'
-        run: cargo install shipup-cli --version 0.5.1
-
-      - name: 写入签名私钥
-        shell: pwsh
-        env:
-          SHIPUP_KEY: ${{ secrets.SHIPUP_KEY }}
-        run: |
-          if (-not $env:SHIPUP_KEY) {
-            throw "仓库缺少 secret SHIPUP_KEY（keys/ed25519.key 的 base64 内容）"
-          }
-          $path = Join-Path $env:RUNNER_TEMP 'ed25519.key'
-          [System.IO.File]::WriteAllText($path, $env:SHIPUP_KEY.Trim())
-          "KEY_PATH=$path" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-
-      - name: 签名并生成更新清单
+      - name: 提示下一步：清单要本地签名
         shell: pwsh
         run: |
-          .\tools\sign-release.ps1 -Version $env:VERSION `
-            -Package "dist\simplelogin.exe" `
-            -Url $env:EXE_URL `
-            -Manifest "dist\last.json" `
-            -NotesFile "tools\release-notes\$env:VERSION.md" `
-            -Key $env:KEY_PATH `
-            -Shipup "shipup-cli"
-
-      - name: 校验清单与产物
-        shell: pwsh
-        run: .\tools\verify-manifest.ps1
-
-      - name: 提交更新清单
-        shell: pwsh
-        run: |
-          # 清单先读进内存，等切到最新的 origin/master 再写回去，
-          # 避免构建期间别人推了新提交导致 non-fast-forward。
-          $manifest = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'dist\last.json'))
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin master
-          if ($LASTEXITCODE -ne 0) { throw "拉取 master 失败" }
-          git reset --hard origin/master
-          if ($LASTEXITCODE -ne 0) { throw "切回 master 失败" }
-          [System.IO.File]::WriteAllText((Join-Path (Get-Location) 'latest.json'), $manifest)
-          git add latest.json
-          git diff --cached --quiet
-          if ($LASTEXITCODE -eq 0) {
-            Write-Host "清单没有变化，跳过提交"
-            exit 0
-          }
-          git commit -m "chore: 更新发布清单 $env:VERSION"
-          git push origin "HEAD:master"
+          Write-Host "构建和 Release 已完成，但更新清单还没签名，这一步故意不在这里做。"
+          Write-Host "签名私钥只在你本机，CI 不持有——否则谁改了 workflow 就能拿它签恶意包。"
+          Write-Host ""
+          Write-Host "本机执行下面两步收尾："
+          Write-Host "  1) python tools\sign_manifest.py sign --version $env:VERSION --exe dist\simplelogin.exe --url $env:EXE_URL --notes-file tools\release-notes\$env:VERSION.md"
+          Write-Host "  2) git add latest.json; git commit -S -m 'chore: 更新发布清单'; git push"
+          Write-Host ""
+          Write-Host "没签名（或者签名和内置公钥对不上）的清单，4.0.1 起的客户端会直接拒绝。"

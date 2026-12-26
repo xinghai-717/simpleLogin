@@ -95,6 +95,13 @@ async function pclManifest(env) {
     force_update: Boolean(manifest.force_update)
   };
 
+  // 签名、有效期、序号必须原样透传：客户端要靠它们判断这份清单可不可信
+  if (manifest.sig) data.sig = String(manifest.sig);
+  if (manifest.expires_at) data.expires_at = String(manifest.expires_at);
+  if (manifest.version_seq !== undefined && manifest.version_seq !== null) {
+    data.version_seq = Number(manifest.version_seq);
+  }
+
   return json({ code: 0, data });
 }
 
