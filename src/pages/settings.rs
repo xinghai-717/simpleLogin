@@ -170,10 +170,10 @@ impl SettingsPage {
 
         // --- 最小化到托盘（#28）---
         if ui
-            .checkbox(&mut self.minimize_to_tray, "启用系统托盘图标")
+            .checkbox(&mut self.minimize_to_tray, "最小化到托盘")
             .on_hover_text(
-                "勾上之后显示托盘图标：点最小化、点关闭窗口都收进托盘，点图标能唤回来；\
-                 取消勾选就不显示图标，关窗口等于直接退出软件",
+                "勾上之后托盘图标常驻：点最小化、点关闭窗口都收进托盘，点图标或菜单能唤回来；\
+                 取消勾选就不显示图标，最小化留在任务栏，关窗口等于直接退出软件",
             )
             .changed()
         {
@@ -181,9 +181,9 @@ impl SettingsPage {
             match save_config(smp_config) {
                 Ok(_) => {
                     let msg = if self.minimize_to_tray {
-                        "已显示托盘图标"
+                        "已开启最小化到托盘"
                     } else {
-                        "已隐藏托盘图标"
+                        "已关闭最小化到托盘"
                     };
                     toast_manager.push(ToastLevel::Success, msg);
                 }
