@@ -165,6 +165,7 @@ impl AboutPage {
     }
 
     fn body(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
+        crate::theme::gh::eyebrow(ui, "about");
         crate::theme::gh::title(ui, "关于");
         ui.separator();
 

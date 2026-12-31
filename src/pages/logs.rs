@@ -12,6 +12,7 @@ pub struct LogPage {
 impl LogPage {
     pub fn ui(&mut self, ui: &mut egui::Ui, log_buffer: &LogBuffer) {
         ui.horizontal(|ui| {
+            crate::theme::gh::eyebrow(ui, "logs");
             crate::theme::gh::title(ui, "运行日志");
 
             if ui.button("打开日志目录").on_hover_text("在资源管理器里打开日志文件所在目录").clicked() {

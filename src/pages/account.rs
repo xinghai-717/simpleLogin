@@ -48,6 +48,7 @@ impl AccountPage {
         auth_status: &Option<AuthStatus>,
         has_admin: bool,
     ) {
+        crate::theme::gh::eyebrow(ui, "account");
         crate::theme::gh::title(ui, "账号");
         ui.separator();
 

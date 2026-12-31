@@ -875,7 +875,14 @@ impl eframe::App for MyApp {
                 }
             });
 
-        egui::CentralPanel::default().show(ui, |ui| {
+        let content_palette = crate::theme::gh::colors(ui.ctx());
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::default()
+                    .fill(content_palette.canvas)
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ui, |ui| {
             // 更改/删除管理员账户只盖内容区，左边导航还能看到
             if matches!(
                 self.admin.overlay,

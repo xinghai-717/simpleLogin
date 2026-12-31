@@ -127,6 +127,9 @@ impl HomePage {
             return;
         }
 
+        crate::theme::gh::eyebrow(ui, "sign in");
+        crate::theme::gh::title(ui, "登录");
+        ui.separator();
         ui.add_space(6.0);
         let status_str = match &self.status {
             Some(AuthStatus::Online) => "在线",
@@ -479,7 +482,7 @@ impl HomePage {
                     }
                     None => {
                         ui.colored_label(
-                            egui::crate::theme::gh::colors(ui.ctx()).warn,
+                            crate::theme::gh::colors(ui.ctx()).warn,
                             "验证码图片加载失败，点“换一张”重试",
                         );
                     }
