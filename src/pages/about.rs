@@ -165,7 +165,7 @@ impl AboutPage {
     }
 
     fn body(&mut self, ui: &mut egui::Ui, toast_manager: &mut ToastManager, update_manager: &mut UpdateManager) {
-        ui.heading("关于");
+        crate::theme::gh::title(ui, "关于");
         ui.separator();
 
         // --- 彩蛋逻辑 ---
@@ -359,7 +359,7 @@ impl AboutPage {
             }
             UpdateState::Available { version } => {
                 ui.colored_label(
-                    egui::Color32::from_rgb(230, 126, 34),
+                    crate::theme::gh::colors(ui.ctx()).warn,
                     format!("发现新版本 v{version}"),
                 );
                 ui.label(

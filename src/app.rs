@@ -832,13 +832,23 @@ impl eframe::App for MyApp {
         // 这时候认证相关的东西照常能用（issue 要求：能正常用静态链接认证）。
         let env_restricted = self.env_restricted() && self.smp_config.auth_url.is_none();
 
+        // 导航：灰绿次级面 + 直角细线，和内容区分层但不靠阴影
+        let nav_palette = crate::theme::gh::colors(ui.ctx());
         egui::Panel::left("nav_panel")
             .resizable(false)
             .default_size(140.0)
+            .frame(
+                egui::Frame::default()
+                    .fill(nav_palette.surface_soft)
+                    .stroke(egui::Stroke::new(1.0, nav_palette.hairline_soft))
+                    .inner_margin(egui::Margin::same(10)),
+            )
             .show(ui, |ui| {
                 ui.style_mut().interaction.selectable_labels = false;
-                ui.add_space(6.0);
-                ui.heading("简单登录");
+                ui.add_space(4.0);
+                crate::theme::gh::eyebrow(ui, "simplelogin");
+                crate::theme::gh::title(ui, "简单登录");
+                ui.add_space(4.0);
                 ui.separator();
 
                 // 环境异常时「账号」板块灰掉：点了不切页，只说明原因
@@ -854,9 +864,9 @@ impl eframe::App for MyApp {
                     &mut self.current_page,
                     Page::ALL,
                     disabled,
-                    120.0,
-                    28.0,
-                    4.0,
+                    118.0,
+                    26.0,
+                    2.0,
                 )
                 .is_some()
                 {

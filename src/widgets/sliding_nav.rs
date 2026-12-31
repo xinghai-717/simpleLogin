@@ -17,6 +17,7 @@ pub fn sliding_nav<T>(
 where
     T: PartialEq + Copy,
 {
+    let palette = crate::theme::gh::colors(ui.ctx());
     let mut rects: Vec<(T, egui::Rect)> = Vec::with_capacity(options.len());
     let mut clicked_idx = None; // 记录是否发生了点击
     let mut blocked = None; // 点在灰色选项上
@@ -26,10 +27,8 @@ where
         if disabled.contains(&value) {
             let response = ui.add_sized(
                 [item_width, item_height],
-                egui::Label::new(
-                    egui::RichText::new(label).color(ui.visuals().weak_text_color()),
-                )
-                .sense(egui::Sense::click()),
+                egui::Label::new(egui::RichText::new(label).color(palette.ink_muted))
+                    .sense(egui::Sense::click()),
             );
             rects.push((value, response.rect));
             if response.clicked() {
@@ -40,9 +39,15 @@ where
         }
 
         let is_selected = *current == value;
+        // 选中项用正文色、未选中用次要色：GitHub 的导航不靠底色区分，靠文字浓淡
+        let text = if is_selected {
+            egui::RichText::new(label).color(palette.ink)
+        } else {
+            egui::RichText::new(label).color(palette.ink_muted)
+        };
         let response = ui.add_sized(
             [item_width, item_height],
-            egui::Button::selectable(is_selected, label).frame(false),
+            egui::Button::selectable(is_selected, text).frame(false),
         );
         rects.push((value, response.rect));
 
@@ -84,16 +89,22 @@ where
         anim_time,
     );
 
-    // 6) 画高亮块
+    // 6) 画高亮块：直角浅底 + 左侧 2px 绿条。
+    //    画在 Background 层，不然会盖住按钮文字。
     let indicator_rect = egui::Rect::from_min_size(
         egui::pos2(target_rect.left(), current_y),
         egui::vec2(target_rect.width(), target_rect.height()),
     );
-    ui.painter().rect_filled(
-        indicator_rect,
-        4.0,
-        egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
+    let painter = ui
+        .ctx()
+        .layer_painter(egui::LayerId::new(egui::Order::Background, anim_id))
+        .with_clip_rect(ui.clip_rect());
+    painter.rect_filled(indicator_rect, egui::CornerRadius::ZERO, palette.surface_soft);
+    let bar = egui::Rect::from_min_size(
+        indicator_rect.left_top(),
+        egui::vec2(2.0, indicator_rect.height()),
     );
+    painter.rect_filled(bar, egui::CornerRadius::ZERO, palette.primary);
 
     blocked
 }

@@ -390,7 +390,7 @@ pub mod gh {
         )
     }
 
-    pub const fn light() -> Palette {
+    pub fn light() -> Palette {
         Palette {
             dark: false,
             canvas: rgb(0xffffff),
@@ -416,7 +416,7 @@ pub mod gh {
         }
     }
 
-    pub const fn dark() -> Palette {
+    pub fn dark() -> Palette {
         Palette {
             dark: true,
             canvas: rgb(0x000000),

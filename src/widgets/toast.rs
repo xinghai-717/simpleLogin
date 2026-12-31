@@ -10,12 +10,13 @@ pub enum ToastLevel {
 }
 
 impl ToastLevel {
-    fn color(&self) -> Color32 {
+    /// 语义色全部从色板取，深色主题下会自动换成亮一点的那支
+    fn color(&self, p: &crate::theme::gh::Palette) -> Color32 {
         match self {
-            ToastLevel::Info => Color32::from_rgb(52, 152, 219),
-            ToastLevel::Success => Color32::from_rgb(46, 204, 113),
-            ToastLevel::Warning => Color32::from_rgb(243, 156, 18),
-            ToastLevel::Error => Color32::from_rgb(231, 76, 60),
+            ToastLevel::Info => p.link,
+            ToastLevel::Success => p.success,
+            ToastLevel::Warning => p.warn,
+            ToastLevel::Error => p.danger,
         }
     }
 }
@@ -121,7 +122,8 @@ impl ToastManager {
                 t_enter.clamp(0.0, 1.0)
             };
 
-            let level_color = toast.level.color();
+            let palette = crate::theme::gh::colors(ctx);
+            let level_color = toast.level.color(&palette);
             let area_id = Id::new(("toast_area", toast.id));
 
             // 精确测量文本宽度
@@ -143,25 +145,15 @@ impl ToastManager {
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(current_offset_x, current_y_offset))
                 .constrain(false)
                 .show(ctx, |ui| {
-                    let is_dark = ui.visuals().dark_mode;
-                    let bg_color = if is_dark {
-                        Color32::from_rgb(45, 45, 48).gamma_multiply(opacity)
-                    } else {
-                        Color32::from_rgb(255, 255, 255).gamma_multiply(opacity)
-                    };
-                    let text_color = if is_dark { Color32::WHITE } else { Color32::BLACK }.gamma_multiply(opacity);
+                    // 规范不要阴影：浮层靠 1px 细线和左侧语义色条从背景里分出来
+                    let bg_color = palette.canvas.gamma_multiply(opacity);
+                    let text_color = palette.ink.gamma_multiply(opacity);
 
                     let frame = egui::Frame::default()
                         .fill(bg_color)
-                        .stroke(Stroke::new(1.0, level_color.gamma_multiply(opacity)))
-                        .corner_radius(6.0)
-                        .inner_margin(egui::Margin::symmetric(10, 8))
-                        .shadow(egui::epaint::Shadow {
-                            offset: [0, 2],
-                            blur: 8,
-                            spread: 0,
-                            color: Color32::from_black_alpha((30.0 * opacity) as u8),
-                        });
+                        .stroke(Stroke::new(1.0, palette.hairline_strong.gamma_multiply(opacity)))
+                        .corner_radius(egui::CornerRadius::ZERO)
+                        .inner_margin(egui::Margin::symmetric(10, 8));
 
                     frame.show(ui, |ui| {
                         // 强制限制整个 UI 的宽度
@@ -169,8 +161,12 @@ impl ToastManager {
 
                         ui.horizontal(|ui| {
                             // 左侧竖条
-                            let (rect, _) = ui.allocate_exact_size(egui::vec2(4.0, 16.0), egui::Sense::hover());
-                            ui.painter().rect_filled(rect, 2.0, level_color.gamma_multiply(opacity));
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 16.0), egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                rect,
+                                egui::CornerRadius::ZERO,
+                                level_color.gamma_multiply(opacity),
+                            );
                             ui.add_space(4.0);
 
                             // 给文字精确分配空间，逼迫它截断

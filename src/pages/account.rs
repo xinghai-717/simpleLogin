@@ -48,7 +48,7 @@ impl AccountPage {
         auth_status: &Option<AuthStatus>,
         has_admin: bool,
     ) {
-        ui.heading("账号");
+        crate::theme::gh::title(ui, "账号");
         ui.separator();
 
         // 垂直居中容器
