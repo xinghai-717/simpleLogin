@@ -204,6 +204,8 @@ impl MyApp {
         });
         cc.egui_ctx.set_fonts(fonts);
         cc.egui_ctx.set_zoom_factor(1.2);
+        // 全局换成 GitHub 那套令牌：直角容器、细线分层、一棵绿、等宽标签
+        crate::theme::apply(&cc.egui_ctx, app_theme.get_theme(&cc.egui_ctx));
 
         let mut sys = System::new().unwrap();
         let pid = get_current_pid().ok().expect("无法读取当前PID");
@@ -489,6 +491,8 @@ impl eframe::App for MyApp {
             };
             ctx.set_theme(resolved);
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(system_theme));
+            // 切主题后要重新灌一遍，egui 只在 set_theme 时刷新它自己的默认 Visuals
+            crate::theme::apply(ctx, resolved);
         }
 
         self.refresh_memory_if_needed();

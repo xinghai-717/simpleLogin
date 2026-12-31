@@ -326,3 +326,334 @@ fn query_linux_theme() -> Option<egui::Theme> {
     trace(&steps);
     by_default
 }
+
+
+// ============================================================================
+// GitHub 视觉规范
+//
+// 依据 design-md/github/DESIGN.md（VoltAgent/awesome-design-md，第三方分析，MIT）。
+// 落到桌面应用时守住的几条：
+//   1. 不用阴影，层次靠 1px 细线和半透明填充；
+//   2. 容器直角，只有按钮/输入框这类控件才给 6px 圆角；
+//   3. 一棵绿只给主操作和数字，蓝色只做链接；
+//   4. 正文用灰绿而不是纯黑，让标题和绿色数字拿到对比度；
+//   5. 数字、标签、等宽化（眼睛眉标大写 + 绿色方块游标）。
+//
+// 排版做了桌面化压缩：规范里 56/40px 是营销页尺寸，桌面工具用 21/15/14/12 一档。
+// ============================================================================
+pub mod gh {
+    use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle};
+
+    /// 一套主题的语义色板，名字对齐 DESIGN.md 里的令牌
+    #[derive(Clone, Copy, Debug)]
+    pub struct Palette {
+        pub dark: bool,
+        /// 页面底色（规范 canvas）
+        pub canvas: Color32,
+        /// 次级面（pricing 带、页脚那种灰绿；桌面里当分组底和斑马纹）
+        pub surface_soft: Color32,
+        /// 更浅的胶囊底（pill）
+        pub pill: Color32,
+        /// 控件填充（次要按钮、输入框外框）
+        pub control_fill: Color32,
+        /// 控件悬停
+        pub control_fill_soft: Color32,
+        /// 细线三档
+        pub hairline: Color32,
+        pub hairline_soft: Color32,
+        pub hairline_strong: Color32,
+        /// 文字三档：标题 / 正文 / 次要
+        pub ink: Color32,
+        pub ink_body: Color32,
+        pub ink_muted: Color32,
+        /// 唯一强调色
+        pub primary: Color32,
+        /// 强调色的深/亮变体，用于按下态和暗色页
+        pub primary_deep: Color32,
+        pub on_primary: Color32,
+        /// 只给链接和箭头
+        pub link: Color32,
+        /// 语义色（DESIGN.md 只给了 info，红黄绿取 Primer 的 fg 值）
+        pub danger: Color32,
+        pub warn: Color32,
+        pub success: Color32,
+        pub info_wash: Color32,
+        /// 选中文本/选中行
+        pub select_bg: Color32,
+    }
+
+    const fn rgb(hex: u32) -> Color32 {
+        Color32::from_rgb(
+            ((hex >> 16) & 0xff) as u8,
+            ((hex >> 8) & 0xff) as u8,
+            (hex & 0xff) as u8,
+        )
+    }
+
+    pub const fn light() -> Palette {
+        Palette {
+            dark: false,
+            canvas: rgb(0xffffff),
+            surface_soft: rgb(0xf2f5f3),
+            pill: rgb(0xf9fbf9),
+            control_fill: rgb(0xf0f0f0),
+            control_fill_soft: rgb(0xe4e7e5),
+            hairline: rgb(0xd2d9d4),
+            hairline_soft: rgb(0xe4ebe6),
+            hairline_strong: rgb(0xb6bfb8),
+            ink: rgb(0x000000),
+            ink_body: rgb(0x1f2328),
+            ink_muted: rgb(0x58635b),
+            primary: rgb(0x08872b),
+            primary_deep: rgb(0x0d6731),
+            on_primary: rgb(0xffffff),
+            link: rgb(0x0055d5),
+            danger: rgb(0xcf222e),
+            warn: rgb(0x9a6700),
+            success: rgb(0x1a7f37),
+            info_wash: rgb(0xdeebf4),
+            select_bg: Color32::from_rgba_unmultiplied(0x08, 0x87, 0x2b, 44),
+        }
+    }
+
+    pub const fn dark() -> Palette {
+        Palette {
+            dark: true,
+            canvas: rgb(0x000000),
+            surface_soft: rgb(0x0f1511),
+            pill: rgb(0x0f1511),
+            control_fill: rgb(0x1f1f1f),
+            control_fill_soft: rgb(0x2a2f2c),
+            hairline: rgb(0x191f1b),
+            hairline_soft: rgb(0x242a26),
+            hairline_strong: rgb(0x353d37),
+            ink: rgb(0xffffff),
+            ink_body: rgb(0xf0f6fc),
+            ink_muted: rgb(0xa4aea6),
+            primary: rgb(0x238636),
+            primary_deep: rgb(0x5fed83),
+            on_primary: rgb(0xffffff),
+            link: rgb(0xa2daff),
+            danger: rgb(0xff7b72),
+            warn: rgb(0xd29922),
+            success: rgb(0x3fb950),
+            info_wash: Color32::from_rgba_unmultiplied(0xa2, 0xda, 0xff, 24),
+            select_bg: Color32::from_rgba_unmultiplied(0x5f, 0xed, 0x83, 44),
+        }
+    }
+
+    pub fn of(theme: egui::Theme) -> Palette {
+        match theme {
+            egui::Theme::Dark => dark(),
+            egui::Theme::Light => light(),
+        }
+    }
+
+    /// 拿当前生效的色板。写在渲染代码里比到处传 Palette 省事。
+    pub fn colors(ctx: &egui::Context) -> Palette {
+        if ctx.global_style().visuals.dark_mode { dark() } else { light() }
+    }
+
+    fn widget(
+        bg_fill: Color32,
+        weak_bg_fill: Color32,
+        bg_stroke: Stroke,
+        corner: u8,
+        fg_stroke: Stroke,
+    ) -> egui::style::WidgetVisuals {
+        egui::style::WidgetVisuals {
+            bg_fill,
+            weak_bg_fill,
+            bg_stroke,
+            corner_radius: CornerRadius::same(corner),
+            fg_stroke,
+            expansion: 0.0,
+        }
+    }
+
+    /// 把色板翻成 egui 的 Visuals
+    pub fn visuals(p: &Palette) -> egui::Visuals {
+        let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+
+        v.panel_fill = p.canvas;
+        v.window_fill = p.canvas;
+        v.extreme_bg_color = p.control_fill;
+        v.faint_bg_color = p.surface_soft;
+        v.code_bg_color = p.surface_soft;
+        v.hyperlink_color = p.link;
+        v.warn_fg_color = p.warn;
+        v.error_fg_color = p.danger;
+
+        // 容器直角、无阴影：规范的 Do/Don't 里明确不要投影
+        v.window_corner_radius = CornerRadius::ZERO;
+        v.window_stroke = Stroke::new(1.0, p.hairline_strong);
+        v.window_shadow = egui::epaint::Shadow::NONE;
+        v.popup_shadow = egui::epaint::Shadow::NONE;
+        // 菜单/弹层例外给 6px，不然和内容糊在一起
+        v.menu_corner_radius = CornerRadius::same(6);
+
+        v.selection.bg_fill = p.select_bg;
+        v.selection.stroke = Stroke::new(1.0, p.ink);
+
+        v.button_frame = true;
+        v.collapsing_header_frame = true;
+        v.striped = false;
+        v.indent_has_left_vline = true;
+        v.slider_trailing_fill = true;
+
+        v.widgets.noninteractive = widget(
+            p.surface_soft,
+            p.surface_soft,
+            Stroke::new(1.0, p.hairline_soft),
+            0,
+            Stroke::new(1.0, p.ink_body),
+        );
+        v.widgets.inactive = widget(
+            p.control_fill,
+            p.control_fill,
+            Stroke::new(1.0, p.hairline),
+            6,
+            Stroke::new(1.0, p.ink),
+        );
+        v.widgets.hovered = widget(
+            p.control_fill_soft,
+            p.control_fill_soft,
+            Stroke::new(1.0, p.hairline_strong),
+            6,
+            Stroke::new(1.0, p.ink),
+        );
+        v.widgets.active = widget(
+            p.primary_deep,
+            p.primary_deep,
+            Stroke::new(1.0, p.primary_deep),
+            6,
+            Stroke::new(1.0, p.on_primary),
+        );
+        v.widgets.open = widget(
+            p.control_fill_soft,
+            p.control_fill_soft,
+            Stroke::new(1.0, p.hairline_strong),
+            6,
+            Stroke::new(1.0, p.ink),
+        );
+        v
+    }
+
+    /// 字阶：21 / 14 / 12 一档（DESIGN.md 的 heading-sm / body / caption-mono）。
+    ///
+    /// 窗口设了 1.2 倍缩放（app.rs 的 set_zoom_factor），所以这里给逻辑值，
+    /// 乘 1.2 才是屏幕像素：21.6 / 13.8 / 12。
+    pub fn text_styles(style: &mut egui::Style) {
+        style.text_styles = [
+            (TextStyle::Heading, FontId::new(18.0, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(11.5, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(11.5, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(10.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(10.0, FontFamily::Monospace)),
+        ]
+        .into();
+    }
+
+    /// 8px 基数：控件之间 8，控件内 12/6，卡片内 16（同样要除 1.2）
+    pub fn spacing(style: &mut egui::Style) {
+        style.spacing.item_spacing = egui::vec2(7.0, 6.5);
+        style.spacing.button_padding = egui::vec2(10.0, 5.0);
+        style.spacing.interact_size = egui::vec2(26.0, 26.0);
+        style.spacing.window_margin = Margin::same(10);
+        style.spacing.menu_margin = Margin::same(5);
+        style.spacing.indent = 13.0;
+        style.spacing.text_edit_width = 215.0;
+        style.spacing.combo_width = 150.0;
+        style.animation_time = 0.12;
+    }
+
+    /// 卡片/单元格：直角 + 1px 细线 + 16px 内边距
+    pub fn card(ui: &egui::Ui) -> egui::Frame {
+        let p = colors(ui.ctx());
+        egui::Frame::default()
+            .fill(p.canvas)
+            .stroke(Stroke::new(1.0, p.hairline))
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin::same(13))
+    }
+
+    /// 次级面：灰绿底，放说明区、代码段外框
+    pub fn card_soft(ui: &egui::Ui) -> egui::Frame {
+        let p = colors(ui.ctx());
+        egui::Frame::default()
+            .fill(p.surface_soft)
+            .stroke(Stroke::new(1.0, p.hairline_soft))
+            .corner_radius(CornerRadius::ZERO)
+            .inner_margin(Margin::same(13))
+    }
+
+    /// 页面标题：21px，不加粗（规范要求标题靠字号不靠字重）
+    pub fn title(ui: &mut egui::Ui, text: impl Into<String>) {
+        let p = colors(ui.ctx());
+        ui.label(egui::RichText::new(text).size(18.0).color(p.ink));
+    }
+
+    /// 卡片小标题：15px，等宽化的小节名用 eyebrow
+    pub fn section(ui: &mut egui::Ui, text: impl Into<String>) {
+        let p = colors(ui.ctx());
+        ui.label(egui::RichText::new(text).size(12.5).color(p.ink).strong());
+    }
+
+    /// 眼睛眉标：大写等宽小字 + 绿色方块游标，用作小节标签
+    pub fn eyebrow(ui: &mut egui::Ui, text: impl Into<String>) {
+        let p = colors(ui.ctx());
+        let text = text.into().to_uppercase();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(egui::RichText::new(text).monospace().size(9.5).color(p.ink_muted));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(6.0, 9.5), egui::Sense::hover());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, p.primary);
+        });
+    }
+
+    /// 主操作：一棵绿，页面里只能有一个
+    pub fn primary_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+        let p = colors(ui.ctx());
+        ui.add(
+            egui::Button::new(text)
+                .fill(p.primary)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(0.0, 27.0)),
+        )
+    }
+
+    /// 次要操作：半透明灰底 + 1px 细线
+    pub fn secondary_button(ui: &mut egui::Ui, text: impl Into<egui::WidgetText>) -> egui::Response {
+        let p = colors(ui.ctx());
+        ui.add(
+            egui::Button::new(text)
+                .fill(p.control_fill)
+                .stroke(Stroke::new(1.0, p.hairline))
+                .corner_radius(CornerRadius::same(6))
+                .min_size(egui::vec2(0.0, 27.0)),
+        )
+    }
+
+    /// 内联链接文字（蓝），规范里蓝色只做链接
+    pub fn link(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
+        let p = colors(ui.ctx());
+        ui.link(egui::RichText::new(text).size(11.5).color(p.link))
+    }
+
+    /// 不可再缩的说明文字
+    pub fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
+        let p = colors(ui.ctx());
+        ui.label(egui::RichText::new(text).size(10.0).color(p.ink_muted));
+    }
+}
+
+/// 把 GitHub 规范装进当前上下文。主题切换时调用一次即可。
+pub fn apply(ctx: &egui::Context, theme: egui::Theme) {
+    let palette = gh::of(theme);
+    ctx.set_visuals_of(theme, gh::visuals(&palette));
+    ctx.all_styles_mut(|style| {
+        gh::text_styles(style);
+        gh::spacing(style);
+    });
+}
