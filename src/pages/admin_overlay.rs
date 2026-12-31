@@ -180,7 +180,7 @@ fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
     let submit = ui
         .add_sized(
             [FORM_W, 30.0],
-            egui::Button::new(egui::RichText::new("登录").strong()),
+            egui::Button::new(egui::RichText::new("登录").strong()).fill(crate::theme::gh::colors(ui.ctx()).primary).stroke(egui::Stroke::NONE),
         )
         .clicked()
         || ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -267,7 +267,7 @@ fn register(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager)
     ui.add_space(14.0);
     ui.horizontal(|ui| {
         if ui
-            .add_sized([FORM_W * 0.5 - 4.0, 30.0], egui::Button::new("注册"))
+            .add_sized([FORM_W * 0.5 - 4.0, 30.0], egui::Button::new("注册").fill(crate::theme::gh::colors(ui.ctx()).primary).stroke(egui::Stroke::NONE))
             .clicked()
         {
             admin.register_submit(toast);
@@ -432,7 +432,7 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui
-                .add_sized([90.0, 28.0], egui::Button::new("保存更改"))
+                .add_sized([90.0, 28.0], egui::Button::new("保存更改").fill(crate::theme::gh::colors(ui.ctx()).primary).stroke(egui::Stroke::NONE))
                 .clicked()
             {
                 admin.manage_edit_submit(toast);

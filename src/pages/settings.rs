@@ -342,7 +342,7 @@ impl SettingsPage {
         ui.horizontal(|ui| {
             let resp = ui.add_enabled(
                 can_register,
-                egui::Button::new("注册管理员账户").min_size(egui::vec2(0.0, 24.0)),
+                egui::Button::new("注册管理员账户").fill(crate::theme::gh::colors(ui.ctx()).primary).stroke(egui::Stroke::NONE).min_size(egui::vec2(0.0, 24.0)),
             );
             if resp.clicked() {
                 admin.open_register(toast_manager);

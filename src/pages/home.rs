@@ -169,7 +169,14 @@ impl HomePage {
                 }
             });
         } else {
-            if ui.button("执行操作").clicked() {
+            if ui
+                .add(
+                    egui::Button::new("执行操作")
+                        .fill(crate::theme::gh::colors(ui.ctx()).primary)
+                        .stroke(egui::Stroke::NONE),
+                )
+                .clicked()
+            {
                 // 0. 已经弹着验证码窗口时，先让用户把那张图填完
                 if self.login_session.is_some() {
                     toast_manager.push(ToastLevel::Warning, "请先完成验证码输入");

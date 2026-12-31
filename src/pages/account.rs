@@ -179,7 +179,7 @@ impl AccountPage {
                         let save_enable = !online || simple_login::mode::is_debug();
 
                         ui.add_enabled_ui(save_enable, |ui| {
-                            let btn_save = ui.add_sized([btn_width, 32.0], egui::Button::new("保存账号"));
+                            let btn_save = ui.add_sized([btn_width, 32.0], egui::Button::new("保存账号").fill(crate::theme::gh::colors(ui.ctx()).primary).stroke(egui::Stroke::NONE));
                             btn_save.clone().on_disabled_hover_text("请先下线再进行操作");
                             if btn_save.clicked() {
                                 if self.singleline_username.is_empty() || self.singleline_password.is_empty() {
