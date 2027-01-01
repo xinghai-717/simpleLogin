@@ -357,6 +357,26 @@ impl AboutPage {
                     update_manager.state = UpdateState::Idle;
                 }
             }
+            UpdateState::TestPassed { version, bytes, seconds, speed } => {
+                ui.colored_label(
+                    crate::theme::gh::colors(ui.ctx()).success,
+                    format!("强制测试通过：清单 v{version} 已下载并通过校验"),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} / {:.1}s ≈ {}/s（未安装，临时包已删除）",
+                        human_bytes(*bytes),
+                        seconds,
+                        human_bytes(*speed)
+                    ))
+                    .size(12.0)
+                    .weak(),
+                );
+                ui.add_space(6.0);
+                if ui.button("返回").clicked() {
+                    update_manager.state = UpdateState::Idle;
+                }
+            }
             UpdateState::Available { version } => {
                 ui.colored_label(
                     crate::theme::gh::colors(ui.ctx()).warn,
@@ -396,5 +416,72 @@ impl AboutPage {
                 }
             }
         }
+
+        // debug 构建专属的强制测试入口，release 包里这段整个不编
+        #[cfg(debug_assertions)]
+        Self::debug_update_test_ui(ui, update_manager);
+    }
+
+    /// 强制测试更新：忽略版本号比较，只要有清单就跑一遍真实链路。
+    ///
+    /// 只在 debug 构建里编入。两个强度分开是因为「替换程序本体」这一步
+    /// 会把 debug 版顶掉，不该和普通的链路验证混在一个按钮里。
+    #[cfg(debug_assertions)]
+    fn debug_update_test_ui(ui: &mut egui::Ui, update_manager: &mut UpdateManager) {
+        ui.add_space(14.0);
+        ui.separator();
+        let _ = egui::CollapsingHeader::new(
+            egui::RichText::new("调试：强制测试更新系统").size(13.0).weak(),
+        )
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "忽略版本号比较，只要有清单就当有新版本，用线上端点跑一遍真实的下载链路。",
+                )
+                .size(12.0)
+                .weak(),
+            );
+            ui.label(
+                egui::RichText::new(format!(
+                    "清单：{}（可用 SIMPLELOGIN_UPDATE_URL 覆盖）",
+                    crate::update_provider::test_manifest_url()
+                ))
+                .size(12.0)
+                .weak(),
+            );
+            ui.add_space(6.0);
+
+            // 有任务在跑就不让再点，避免同时开两个更新线程踩临时文件
+            let busy = !matches!(
+                update_manager.state,
+                UpdateState::Idle | UpdateState::TestPassed { .. }
+            );
+            let _ = ui.add_enabled_ui(!busy, |ui| {
+                if ui.button("测试下载（不安装）").clicked() {
+                    update_manager
+                        .start_test_check(crate::update_manager::UpdateTestMode::Download);
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "跑完检查→下载→sha256 校验就停，删掉临时包，不替换当前程序。",
+                    )
+                    .size(12.0)
+                    .weak(),
+                );
+                ui.add_space(6.0);
+                if ui.button("完整测试（会替换当前程序）").clicked() {
+                    update_manager
+                        .start_test_check(crate::update_manager::UpdateTestMode::Install);
+                }
+                ui.label(
+                    egui::RichText::new(
+                        "连安装一起跑：会把程序本体换成 release 版，重启后生效。debug 版自己会被顶掉。",
+                    )
+                    .size(12.0)
+                    .weak(),
+                );
+            });
+        });
     }
 }

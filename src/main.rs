@@ -103,6 +103,14 @@ fn main() {
         return;
     }
 
+    // debug 构建的更新系统自检：不出界面跑一遍「检查 → 下载 → 校验」并打印速度。
+    // 放在单实例判断之前，否则开发机上已经开着程序时自检会直接退出什么也不做
+    #[cfg(debug_assertions)]
+    if std::env::args().any(|a| a == "--update-selftest" || a == "--update-selftest-install") {
+        let install = std::env::args().any(|a| a == "--update-selftest-install");
+        std::process::exit(updater::run_update_selftest(install));
+    }
+
     // 单实例：已经有进程在跑，就通知它把窗口提到前面，本进程直接退出
     let single_instance = match single_instance::acquire() {
         single_instance::Acquire::First(instance) => instance,

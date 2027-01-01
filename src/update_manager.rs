@@ -73,8 +73,28 @@ pub enum UpdateState {
     Cancelled,
     /// 准备重启
     ReadyToRestart,
+    /// debug 构建的「强制测试更新」：下载与校验通过（没安装、没替换程序）
+    TestPassed {
+        /// 清单里的版本号
+        version: String,
+        /// 包体字节数
+        bytes: u64,
+        /// 下载+校验耗时（秒）
+        seconds: f64,
+        /// 平均速度（字节/秒）
+        speed: u64,
+    },
     /// 出错
     Error(String),
+}
+
+/// 强制测试更新的两种强度（都只在 debug 构建里提供）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateTestMode {
+    /// 只跑检查 + 下载 + 校验，不替换程序本体
+    Download,
+    /// 完整跑一遍，包括替换程序文件（重启后才生效）
+    Install,
 }
 
 /// 传递给后台线程的结果/进度消息
@@ -149,6 +169,22 @@ impl UpdateManager {
     }
 
     pub fn start_check(&mut self, auto_download: bool, auto_restart: bool) {
+        self.start_check_ext(auto_download, auto_restart, None);
+    }
+
+    /// 强制测试更新：忽略版本比较，只要有清单就走一遍流程。
+    /// 只在 debug 构建里被调用，release 包没有入口。
+    pub fn start_test_check(&mut self, mode: UpdateTestMode) {
+        tracing::warn!("强制测试更新（{mode:?}）：忽略版本号比较");
+        self.start_check_ext(true, false, Some(mode));
+    }
+
+    fn start_check_ext(
+        &mut self,
+        auto_download: bool,
+        auto_restart: bool,
+        test_mode: Option<UpdateTestMode>,
+    ) {
         if self.update_rx.is_some() { return; }
 
         self.is_auto_restart = auto_restart;
@@ -166,7 +202,7 @@ impl UpdateManager {
         let cancel = self.cancel_flag.clone();
 
         std::thread::spawn(move || {
-            run_update_worker(tx, cancel, auto_download);
+            run_update_worker(tx, cancel, auto_download, test_mode);
         });
     }
 
@@ -195,6 +231,7 @@ impl UpdateManager {
                                     | UpdateState::UpToDate
                                     | UpdateState::Available { .. }
                                     | UpdateState::Cancelled
+                                    | UpdateState::TestPassed { .. }
                             ) {
                                 self.update_rx = None;
                             }

@@ -24,9 +24,15 @@ use std::time::Duration;
 use shipup::{Manifest, ReleaseProvider};
 
 /// 发布模式下的清单地址
-const PCL_URL_RELEASE: &str = "https://simplelogin.wrh6.qzz.io/simple_login";
+///
+/// 也用于 debug 构建的「强制测试更新」：那片功能要打真端点才有意义，
+/// 跟本地 localhost 那套调试服务器脱钩。
+pub const PCL_URL_RELEASE: &str = "https://simplelogin.wrh6.qzz.io/simple_login";
 /// 调试构建指本地，跟老清单的行为保持一致
-const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
+pub const PCL_URL_DEBUG: &str = "http://localhost:8080/simple_login";
+
+/// debug 构建里可以临时改写清单地址的环境变量（只做排查和强制测试用）
+const ENV_MANIFEST_OVERRIDE: &str = "SIMPLELOGIN_UPDATE_URL";
 
 /// 局域网镜像的默认清单地址，真身在 lib 侧（配置默认值用同一份）
 ///
@@ -61,12 +67,38 @@ pub fn lan_manifest_url() -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-pub fn pcl_manifest_url() -> &'static str {
+pub fn pcl_manifest_url() -> String {
     if cfg!(debug_assertions) {
-        PCL_URL_DEBUG
+        // 调试构建允许临时指到别的清单：强制测试更新、或对着线上端点排查时用
+        if let Some(url) = env_manifest_override() {
+            return url;
+        }
+        PCL_URL_DEBUG.to_string()
     } else {
-        PCL_URL_RELEASE
+        PCL_URL_RELEASE.to_string()
     }
+}
+
+/// 环境变量里指定的清单地址（只认 debug 构建，release 包不许被环境变量引到别处）
+fn env_manifest_override() -> Option<String> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let value = std::env::var(ENV_MANIFEST_OVERRIDE).ok()?;
+    let value = value.trim().to_string();
+    if value.is_empty() {
+        None
+    } else {
+        Some(value)
+    }
+}
+
+/// 「强制测试更新」要用的清单地址：环境变量优先，没设就打线上端点。
+///
+/// 调试构建平时走 localhost:8080 的本地调试服务器，但测试更新系统本身
+/// 要连真的服务端才有意义（签名、大小、Range、分片都得是真数据）。
+pub fn test_manifest_url() -> String {
+    env_manifest_override().unwrap_or_else(|| PCL_URL_RELEASE.to_string())
 }
 
 /// 官网地址（Worker 根路径），给「当前平台请到官网下载」这类提示用
@@ -401,6 +433,8 @@ struct RawUpdate {
     seq: Option<u64>,
     /// shipup 包体自带的签名，有就原样传给 shipup
     package_sig: String,
+    /// 包体字节数。分片并发下载靠它切 Range：没有这个值 shipup 只能退回单流
+    size: Option<u64>,
 }
 
 fn json_bool(value: Option<&serde_json::Value>) -> bool {
@@ -475,6 +509,7 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
                 .unwrap_or_default()
                 .trim()
                 .to_string(),
+            size: json_u64(pkg.get("size")),
         });
     }
 
@@ -529,6 +564,8 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
             .to_string(),
         seq: json_u64(data.get("version_seq")),
         package_sig: String::new(),
+        // PCL 格式本身没有大小字段，服务端补了就用，没补就退回单流下载
+        size: json_u64(data.get("size")),
     })
 }
 
@@ -593,6 +630,15 @@ fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<M
     });
     if !raw.package_sig.is_empty() {
         pkg["signature"] = serde_json::Value::String(raw.package_sig.clone());
+    }
+    // 把包体大小原样交给 shipup：分片并发下载要拿它切 Range，
+    // 缺了这一步 chunked 会静默降级成单流，加速等于没开
+    match raw.size {
+        Some(size) => {
+            tracing::info!("更新包大小 {size} 字节，分片下载可用");
+            pkg["size"] = serde_json::Value::from(size);
+        }
+        None => tracing::warn!("清单没给包体大小（size），本次按单流下载"),
     }
 
     let mut packages = serde_json::Map::new();

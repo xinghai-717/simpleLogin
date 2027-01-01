@@ -2,8 +2,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use shipup::{Updater, UpdateEvent};
 use std::time::Duration;
-use crate::update_manager::{InstallStage, UpdateMessage, UpdateState};
-use crate::update_provider::{lan_manifest_url, pcl_manifest_url, ChainProvider, PclProvider};
+use crate::update_manager::{InstallStage, UpdateMessage, UpdateState, UpdateTestMode};
+use crate::update_provider::{lan_manifest_url, pcl_manifest_url, test_manifest_url, ChainProvider, PclProvider};
+
+/// 分片并发下载的并发连接数
+///
+/// 单连接吞吐受 RTT 和链路抖动限制，实测 37 MB 的包单流 657 KB/s、
+/// 4~6 路并发能到 6 MB/s 量级。4 是兼顾速度和对服务端压力的折中值。
+const CHUNK_CONCURRENCY: usize = 4;
+
+/// 单个分片的字节数
+///
+/// 4 MiB 时 37 MB 的包只切 9 片，进度不至于一格一格跳；再大切片变少、进度变粗，
+/// 再小则并发请求数增加而收益递减。
+const CHUNK_SIZE: usize = 4 * 1024 * 1024;
 
 /// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
 static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
@@ -145,10 +157,46 @@ fn manifest_sources() -> Vec<crate::update_provider::PclProvider> {
     sources
 }
 
+/// 构造 Updater。正式更新、强制测试、命令行自检都走这一份配置，
+/// 免得三处参数漂移（尤其是分片开关只改了一处这种坑）。
+///
+/// `force_any_version` 是「强制测试更新」用的：远端版本和本机一样也算有新版本，
+/// 否则线上最新版已经装好了，永远测不到下载链路。
+fn build_updater(sources: Vec<PclProvider>, force_any_version: bool) -> shipup::Result<Updater> {
+    let builder = Updater::builder().current_version(env!("CARGO_PKG_VERSION"))?;
+    // 新格式没有签名字段，只能关掉清单验签，完整性靠包体 sha256
+    // （清单验签由 update_provider 自己做，这里只关 shipup 那一层）
+    let mut builder = builder
+        .provider(ChainProvider::new(sources))
+        .require_signature(false)
+        .manifest_url(get_manifest_url())
+        .public_key(include_str!(".././keys/ed25519.pub"))
+        // reqwest 的 timeout 是整个请求的总时长（含读完响应体），不是空闲超时。
+        // 分片把单个请求缩到 4 MiB，但极慢的网下仍可能超过 30 秒；留 120 秒，
+        // 40 KB/s 也能下完一片。清单请求自己另有更短的超时，不受这里影响
+        .timeout(Duration::from_secs(120))
+        .dangerous_insecure_transport_protocol(true)
+        // 方案 A：分片并发下载。shipup 自带 Range 探测，服务端不支持会自动退回单流
+        .chunked_download(true)
+        .chunked_concurrency(CHUNK_CONCURRENCY)
+        .chunk_size(CHUNK_SIZE);
+
+    if force_any_version {
+        // release 包不该有这条路：只在 debug 构建里生效
+        if cfg!(debug_assertions) {
+            tracing::warn!("强制测试更新：忽略版本号比较，只要有清单就当作有新版本");
+            builder = builder.version_comparator(|_current, _remote| true);
+        }
+    }
+
+    builder.build()
+}
+
 pub fn run_update_worker(
     tx: std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: Arc<AtomicBool>,
     auto_download: bool,
+    test_mode: Option<UpdateTestMode>,
 ) {
     let _ = tx.send(UpdateMessage::State(UpdateState::Checking));
 
@@ -172,8 +220,16 @@ pub fn run_update_worker(
     // 没证书、或证书已失效就直接跳过；网络失败也只是少一条记录，不影响更新
     crate::cert_report::report_if_licensed();
 
-    // 清单源顺序：局域网镜像（2 秒短超时）→ 云端 PCL 接口
-    let sources = manifest_sources();
+    // 清单源顺序：局域网镜像（2 秒短超时）→ 云端 PCL 接口。
+    // 强制测试时不走局域网：局域网镜像可能是旧清单，测试要对着真服务端才有意义
+    let sources = match test_mode {
+        Some(_) => {
+            let url = test_manifest_url();
+            tracing::warn!("强制测试更新：清单直接打 {url}（跳过局域网源）");
+            vec![PclProvider::new(url)]
+        }
+        None => manifest_sources(),
+    };
 
     // macOS / Linux 目前没有发布包：只报「有没有新版本」，不下载、不覆盖自己
     if !cfg!(windows) {
@@ -197,24 +253,15 @@ pub fn run_update_worker(
         return;
     }
 
-    let builder = match Updater::builder().current_version(env!("CARGO_PKG_VERSION")) {
-        Ok(b) => b,
-        Err(e) => {
-            let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
-            return;
-        }
-    };
-    tracing::info!("云端清单 {}", pcl_manifest_url());
-    // 新格式没有签名字段，只能关掉清单验签，完整性靠包体 sha256
-    let updater = match builder
-        .provider(ChainProvider::new(sources))
-        .require_signature(false)
-        .manifest_url(get_manifest_url())
-        .public_key(include_str!(".././keys/ed25519.pub"))
-        .timeout(Duration::from_secs(30))
-        .dangerous_insecure_transport_protocol(true)
-        .build()
-    {
+    if test_mode.is_none() {
+        tracing::info!("云端清单 {}", pcl_manifest_url());
+    }
+    tracing::info!(
+        "下载策略：{} 路分片并发 / 单片 {} KiB",
+        CHUNK_CONCURRENCY,
+        CHUNK_SIZE / 1024
+    );
+    let updater = match build_updater(sources, test_mode.is_some()) {
         Ok(u) => u,
         Err(e) => {
             let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
@@ -224,8 +271,9 @@ pub fn run_update_worker(
 
     match updater.check() {
         Ok(Some(update)) => {
-            // 服务端要求强制更新时，取消请求一律不作数
-            let mandatory = update.is_mandatory();
+            // 服务端要求强制更新时，取消请求一律不作数。
+            // 强制测试里不能这样：测试就是要能随时取消，不然卡住只能杀进程
+            let mandatory = update.is_mandatory() && test_mode.is_none();
             let _ = tx.send(UpdateMessage::Mandatory(mandatory));
             if mandatory {
                 cancel_flag.store(false, Ordering::Relaxed);
@@ -244,8 +292,16 @@ pub fn run_update_worker(
                 update.notes().map(|s| s.to_string()),
             ));
 
+            // 强制测试（只测下载）：跑完检查 → 下载 → 校验就停，绝不替换正在跑的程序。
+            // 放在自动更新开关前面，是因为测试不受「用户关了自动更新」影响
+            if matches!(test_mode, Some(UpdateTestMode::Download)) {
+                tracing::warn!("强制测试更新：只跑下载与校验，不安装、不替换程序本体");
+                run_download_only_test(&tx, &cancel_flag, &update);
+                return;
+            }
+
             // 用户关掉了自动更新：只报一声，别偷偷下载安装
-            if !auto_download {
+            if !auto_download && test_mode.is_none() {
                 tracing::info!("自动更新已关闭，仅提示新版本 {}", update.version());
                 let _ = tx.send(UpdateMessage::State(UpdateState::Available {
                     version: update.version().to_string(),
@@ -261,58 +317,11 @@ pub fn run_update_worker(
                 speed: None,
             }));
 
-            // 使用带进度回调的安装
-            let tx_clone = tx.clone();
             // 强制更新连下载阶段都不给取消标记，传 None 就直接下到底
             let cancel_for_download = if mandatory { None } else { Some(cancel_flag.clone()) };
             let result = update.download_and_install_with_cancellation(
                 cancel_for_download,
-                move |event| match event {
-                    UpdateEvent::DownloadStarted { total_bytes } => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading {
-                            progress: 0.0,
-                            downloaded: 0,
-                            total: total_bytes,
-                            speed: None,
-                        }));
-                    }
-                    UpdateEvent::DownloadProgress {
-                        downloaded_bytes,
-                        total_bytes,
-                        percent,
-                        speed_bytes_per_sec,
-                        ..
-                    } => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Downloading {
-                            progress: percent.unwrap_or(0.0),
-                            downloaded: downloaded_bytes,
-                            total: total_bytes,
-                            speed: speed_bytes_per_sec,
-                        }));
-                    }
-                    // 下载完了才开始安装，这几步单独成阶段，界面上的第二条进度条靠它们推进
-                    UpdateEvent::VerifyingChecksum => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
-                            stage: InstallStage::Checksum,
-                        }));
-                    }
-                    UpdateEvent::VerifyingSignature => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
-                            stage: InstallStage::Signature,
-                        }));
-                    }
-                    UpdateEvent::ExtractingArchive => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
-                            stage: InstallStage::Extracting,
-                        }));
-                    }
-                    UpdateEvent::Installing => {
-                        let _ = tx_clone.send(UpdateMessage::State(UpdateState::Installing {
-                            stage: InstallStage::Replacing,
-                        }));
-                    }
-                    _ => {}
-                },
+                event_forwarder(tx.clone()),
             );
 
             match result {
@@ -338,6 +347,234 @@ pub fn run_update_worker(
         Ok(None) => { let _ = tx.send(UpdateMessage::State(UpdateState::UpToDate)); }
         Err(e) => { let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e)))); }
     }
+}
+
+/// 把 shipup 的事件翻成界面状态。下载和「只测下载」两条路共用同一套映射，
+/// 免得两处的进度显示对不上。
+fn event_forwarder(tx: std::sync::mpsc::Sender<UpdateMessage>) -> impl FnMut(UpdateEvent) {
+    move |event| match event {
+        UpdateEvent::DownloadStarted { total_bytes } => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
+                progress: 0.0,
+                downloaded: 0,
+                total: total_bytes,
+                speed: None,
+            }));
+        }
+        UpdateEvent::DownloadProgress {
+            downloaded_bytes,
+            total_bytes,
+            percent,
+            speed_bytes_per_sec,
+            ..
+        } => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
+                progress: percent.unwrap_or(0.0),
+                downloaded: downloaded_bytes,
+                total: total_bytes,
+                speed: speed_bytes_per_sec,
+            }));
+        }
+        // 下载完了才开始安装，这几步单独成阶段，界面上的第二条进度条靠它们推进
+        UpdateEvent::VerifyingChecksum => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Installing {
+                stage: InstallStage::Checksum,
+            }));
+        }
+        UpdateEvent::VerifyingSignature => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Installing {
+                stage: InstallStage::Signature,
+            }));
+        }
+        UpdateEvent::ExtractingArchive => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Installing {
+                stage: InstallStage::Extracting,
+            }));
+        }
+        UpdateEvent::Installing => {
+            let _ = tx.send(UpdateMessage::State(UpdateState::Installing {
+                stage: InstallStage::Replacing,
+            }));
+        }
+        _ => {}
+    }
+}
+
+/// 强制测试用：只下载并校验，把结果报给界面，然后删掉临时包。
+///
+/// 这条路的用处是**在不替换自己**的前提下验证整条下载链路：清单解析、
+/// 大小字段、Range 探测、分片并发、sha256 校验。真正的安装覆盖另外再点一次。
+fn run_download_only_test(
+    tx: &std::sync::mpsc::Sender<UpdateMessage>,
+    cancel_flag: &Arc<AtomicBool>,
+    update: &shipup::Update,
+) {
+    let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
+        progress: 0.0,
+        downloaded: 0,
+        total: None,
+        speed: None,
+    }));
+
+    let started = std::time::Instant::now();
+    let result = update.download_with_cancellation(
+        Some(cancel_flag.clone()),
+        event_forwarder(tx.clone()),
+    );
+
+    match result {
+        Ok(downloaded) => {
+            let seconds = started.elapsed().as_secs_f64();
+            let path = downloaded.downloaded_path().to_path_buf();
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let speed = if seconds > 0.0 {
+                (bytes as f64 / seconds) as u64
+            } else {
+                0
+            };
+            tracing::warn!(
+                "强制测试更新通过：{} 字节 / {:.1}s ≈ {}/s",
+                bytes,
+                seconds,
+                speed
+            );
+
+            // 测试包留着没用（几十 MB），验完就删
+            if let Err(e) = std::fs::remove_file(&path) {
+                tracing::warn!("删除测试下载的临时包失败 {}: {e}", path.display());
+            }
+            cleanup_partial_downloads();
+
+            let _ = tx.send(UpdateMessage::State(UpdateState::TestPassed {
+                version: update.version().to_string(),
+                bytes,
+                seconds,
+                speed,
+            }));
+        }
+        Err(e) => {
+            cleanup_partial_downloads();
+            if cancel_flag.load(Ordering::Relaxed) {
+                tracing::info!("强制测试更新已取消");
+                let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
+            } else {
+                tracing::error!("强制测试更新失败: {e}");
+                let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e))));
+            }
+        }
+    }
+}
+
+/// 命令行自检：不出界面跑一遍「检查 → 下载 → 校验」，把速度打到 stdout。
+///
+/// 只在 debug 构建里编进去。CI 上没法点 GUI，验证分片并发真的生效就靠它
+/// （`simple_login.exe --update-selftest`）；`--update-selftest-install` 连安装一起跑。
+#[cfg(debug_assertions)]
+pub fn run_update_selftest(install: bool) -> i32 {
+    let url = test_manifest_url();
+    println!("== 更新系统自检 ==");
+    println!("当前版本 {}", env!("CARGO_PKG_VERSION"));
+    println!("清单地址 {url}");
+    println!(
+        "下载策略 {} 路分片并发 / 单片 {} KiB",
+        CHUNK_CONCURRENCY,
+        CHUNK_SIZE / 1024
+    );
+
+    let sources = vec![PclProvider::new(url)];
+    let updater = match build_updater(sources, true) {
+        Ok(u) => u,
+        Err(e) => {
+            eprintln!("构造更新器失败: {e}");
+            return 1;
+        }
+    };
+
+    let update = match updater.check() {
+        Ok(Some(update)) => update,
+        Ok(None) => {
+            eprintln!("强制测试模式下仍然没拿到更新（清单版本与本机相同也不该发生）");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("检查更新失败: {e}");
+            return 3;
+        }
+    };
+    println!("远端版本 {}（强制忽略版本比较）", update.version());
+
+    let started = std::time::Instant::now();
+    let mut last_print = std::time::Instant::now();
+    let mut total_bytes = 0u64;
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let downloaded = match update.download_with_cancellation(Some(cancel), |event| match event {
+        UpdateEvent::DownloadStarted { total_bytes: t } => {
+            total_bytes = t.unwrap_or(0);
+            println!("开始下载，总大小 {} 字节", total_bytes);
+        }
+        UpdateEvent::DownloadProgress {
+            downloaded_bytes,
+            percent,
+            speed_bytes_per_sec,
+            ..
+        } => {
+            // 每半秒打一行，别刷屏
+            if last_print.elapsed() >= Duration::from_millis(500) {
+                last_print = std::time::Instant::now();
+                println!(
+                    "  {:>5.1}%  {}  {}/s",
+                    percent.unwrap_or(0.0),
+                    downloaded_bytes,
+                    speed_bytes_per_sec.unwrap_or(0)
+                );
+            }
+        }
+        UpdateEvent::VerifyingChecksum => println!("校验 sha256…"),
+        other => tracing::debug!("自检事件 {other:?}"),
+    }) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("下载失败: {e}");
+            return 4;
+        }
+    };
+
+    let seconds = started.elapsed().as_secs_f64();
+    let path = downloaded.downloaded_path().to_path_buf();
+    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    let speed = if seconds > 0.0 { (bytes as f64 / seconds) as u64 } else { 0 };
+    println!(
+        "下载+校验完成：{} 字节 / {:.1}s ≈ {}/s（{:.1} KB/s）",
+        bytes,
+        seconds,
+        speed,
+        speed as f64 / 1024.0
+    );
+    // 清单里的 size 和实际字节对不上说明 size 字段有问题（分片会切错，必须查）
+    if total_bytes > 0 && total_bytes != bytes {
+        eprintln!(
+            "警告：清单声明 {} 字节，实际下载 {} 字节，两者不一致",
+            total_bytes, bytes
+        );
+    }
+
+    if install {
+        println!("开始安装（会替换当前程序）…");
+        if let Err(e) = downloaded.install(|event| tracing::debug!("安装事件 {event:?}")) {
+            eprintln!("安装失败: {e}");
+            return 5;
+        }
+        println!("安装完成。重新启动程序即生效。");
+        return 0;
+    }
+
+    if let Err(e) = std::fs::remove_file(&path) {
+        tracing::warn!("删除自检下载的临时包失败 {}: {e}", path.display());
+    }
+    cleanup_partial_downloads();
+    println!("自检通过（未安装，临时包已删除）。");
+    0
 }
 
 /// 把更新错误翻成用户能看懂的话。

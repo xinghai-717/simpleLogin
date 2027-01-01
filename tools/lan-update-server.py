@@ -325,6 +325,17 @@ class Mirror:
             data["expires_at"] = str(manifest["expires_at"])
         if manifest.get("version_seq") is not None:
             data["version_seq"] = int(manifest["version_seq"])
+        # 包体大小也要下发：客户端靠它切 Range 做分片并发下载，
+        # 缺了这个字段下载会退回单流，局域网里也快不起来
+        try:
+            pkg_size = int(pkg.get("size") or 0)
+        except (TypeError, ValueError):
+            pkg_size = 0
+        if pkg_size <= 0 and self.exe_path.exists():
+            # 清单没写 size 就用手上这份包的实际大小兜底
+            pkg_size = self.exe_path.stat().st_size
+        if pkg_size > 0:
+            data["size"] = pkg_size
         return {"code": 0, "data": data}
 
     # ---- 同步流程

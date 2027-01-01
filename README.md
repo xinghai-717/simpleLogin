@@ -60,6 +60,28 @@ PCL 风格的下发 JSON：
 新格式没有签名字段，所以清单本身不验 Ed25519，完整性靠 HTTPS + 包体 SHA-256；下载下来以后照样比
 SHA-256 再替换、重启。
 
+下载走**分片并发**（4 路连接、每片 4 MiB）而不是单流：单连接吞吐受 RTT 限制，实测同一个包单流
+约 657 KB/s，4~6 路并发能到 6 MB/s 量级。这依赖清单里的 `size` 字段（shipup 拿它切 Range），
+客户端会把它透传给 shipup；服务端没给 `size`、或远端不支持 HTTP Range 时自动退回单流，不会更糟。
+
+### 强制测试更新（仅 debug 构建）
+
+debug 包里「关于」页有个折叠项「调试：强制测试更新系统」，两个按钮：
+
+- **测试下载（不安装）**：忽略版本号比较，跑一遍 检查 → 下载 → sha256 校验，然后删掉临时包，
+  不替换当前程序。用来验证清单、大小字段、Range、分片并发、校验整条链路
+- **完整测试（会替换当前程序）**：连安装一起跑，debug 版程序会被 release 包顶掉
+
+清单地址默认打线上端点（debug 平时走 localhost 的本地调试服务器），要换就设环境变量
+`SIMPLELOGIN_UPDATE_URL`。无界面版本：
+
+```bash
+# 只测下载与校验，把速度打到 stdout
+simple_login.exe --update-selftest
+# 连安装一起
+simple_login.exe --update-selftest-install
+```
+
 ## 公告
 
 客户端每次打开都会拉一次 `https://simplelogin.wrh6.qzz.io/notice.json`，离线时用上一次的缓存渲染，

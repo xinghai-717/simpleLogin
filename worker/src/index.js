@@ -238,6 +238,10 @@ async function pclManifest(env, rid) {
   if (manifest.version_seq !== undefined && manifest.version_seq !== null) {
     data.version_seq = Number(manifest.version_seq);
   }
+  // 包体大小也要透传：客户端拿它切 Range 做分片并发下载，
+  // 少了这个字段下载会静默退回单流，速度差一截
+  const pkgSize = Number(pkg.size);
+  if (Number.isFinite(pkgSize) && pkgSize > 0) data.size = pkgSize;
 
   return json({ code: 0, data });
 }
