@@ -28,6 +28,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
     steps:
       - uses: actions/checkout@v4
 
@@ -39,17 +41,34 @@ jobs:
       - name: 生成静态镜像
         run: node tools/build_pages.mjs
 
-      # 仓库还没开 Pages 时让这个 action 顺手开上（Settings → Pages → GitHub Actions）
+      # Pages 只能在仓库设置里手动开（GITHUB_TOKEN 建不了站点，会报
+      # Resource not accessible by integration），所以先探一下：没开就
+      # 提示一句然后跳过，别每次推代码都挂个红叉。
+      - name: 检查 Pages 是否已开启
+        id: pages
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${{ github.token }}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/pages")
+          if [ "$code" = "200" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Pages 还没开::到 Settings → Pages 把 Source 选成 GitHub Actions，然后再跑一次这个工作流"
+          fi
+
       - uses: actions/configure-pages@v5
-        with:
-          enablement: true
+        if: steps.pages.outputs.enabled == 'true'
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outputs.enabled == 'true'
         with:
           path: dist-pages
 
   deploy:
     needs: build
+    if: needs.build.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
