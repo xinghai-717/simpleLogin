@@ -131,6 +131,7 @@ export function siteBody(meta) {
   <nav class="site-nav">
     <a href="#download">下载</a>
     <a href="/cert">证书工具</a>
+    <a href="https://sourceforge.net/projects/simplelogin/" target="_blank" rel="noreferrer">SourceForge</a>
     <a href="https://github.com/xinghai-717/simpleLogin" target="_blank" rel="noreferrer">GitHub</a>
   </nav>
 </div>
@@ -206,6 +207,7 @@ export function siteBody(meta) {
     <div class="spacer"></div>
     <a href="/cert">证书工具</a>
     <a href="/last.json">更新清单</a>
+    <a href="https://sourceforge.net/projects/simplelogin/" target="_blank" rel="noreferrer">SourceForge</a>
     <a href="https://github.com/xinghai-717/simpleLogin" target="_blank" rel="noreferrer">GitHub</a>
   </div>
 </main>`;
