@@ -764,7 +764,7 @@ impl SettingsPage {
                         ui.label(
                             egui::RichText::new(claims.level_label())
                                 .strong()
-                                .color(crate::theme::gh::colors(ui.ctx()).link),
+                                .color(crate::theme::gh::colors(ui.ctx()).primary),
                         );
                         ui.end_row();
 
@@ -1031,8 +1031,6 @@ fn theme_label(t: AppTheme) -> &'static str {
         AppTheme::Dark => "暗色",
     }
 }
-const CHAIN_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x00, 0x55, 0xd5);
-const CHAIN_BANNED: egui::Color32 = egui::Color32::from_rgb(0xcf, 0x22, 0x2e);
 
 /// 「证书链」折叠：根在上逐级挂下来。
 ///
@@ -1049,8 +1047,10 @@ fn chain_section(
         return;
     }
 
-    let accent = CHAIN_ACCENT;
-    let weak = ui.visuals().weak_text_color();
+    let palette = crate::theme::gh::colors(ui.ctx());
+    let accent = palette.primary;
+    let danger = palette.danger;
+    let weak = palette.ink_muted;
 
     // 标题行：小三角只在展开着、或鼠标停在标题上时出现；三角中心与
     // 下面树里的圆点用同一个 x（都是 6），上下一竖列才对得齐
@@ -1063,7 +1063,7 @@ fn chain_section(
                 ui.allocate_exact_size(egui::vec2(12.0, 18.0), egui::Sense::click());
             arrow_rect = Some(rect);
             let title = ui.add(
-                egui::Label::new(egui::RichText::new("证书链").color(ui.visuals().text_color()))
+                egui::Label::new(egui::RichText::new("证书链").color(palette.ink))
                     .selectable(false)
                     .sense(egui::Sense::click()),
             );
@@ -1127,12 +1127,12 @@ fn chain_section(
     let top = outer.top() - (1.0 - t) * full_height;
     let line_color = weak.gamma_multiply(0.5);
     let body_font = egui::TextStyle::Body.resolve(ui.style());
-    let text_color = ui.visuals().text_color();
+    let text_color = palette.ink_body;
 
     for (depth, cert) in root_first.iter().enumerate() {
         let is_last = depth + 1 == total;
         let banned = ban.and_then(|list| list.reason_for(cert));
-        let node_color = if banned.is_some() { CHAIN_BANNED } else { CHAIN_ACCENT };
+        let node_color = if banned.is_some() { danger } else { accent };
 
         let row_rect = egui::Rect::from_min_size(
             egui::pos2(outer.left(), top + depth as f32 * row_height),
@@ -1167,6 +1167,8 @@ fn chain_section(
             &body_font,
             text_color,
             weak,
+            accent,
+            danger,
         );
 
         // 悬停提示按行挂在可见的那一截上，动画时也不会飘到裁剪区外
@@ -1198,9 +1200,11 @@ fn chain_row_content(
     body_font: &egui::FontId,
     text_color: egui::Color32,
     muted: egui::Color32,
+    accent: egui::Color32,
+    danger: egui::Color32,
 ) {
-    let subject_color = if banned.is_some() { CHAIN_BANNED } else { text_color };
-    let node_color = if banned.is_some() { CHAIN_BANNED } else { CHAIN_ACCENT };
+    let subject_color = if banned.is_some() { danger } else { text_color };
+    let node_color = if banned.is_some() { danger } else { accent };
 
     let subject = painter.layout_no_wrap(cert.payload.subject.clone(), body_font.clone(), subject_color);
     let subject_width = subject.size().x;
@@ -1208,7 +1212,7 @@ fn chain_row_content(
     if banned.is_some() {
         painter.line_segment(
             [egui::pos2(start_x, mid), egui::pos2(start_x + subject_width, mid)],
-            egui::Stroke::new(1.0, CHAIN_BANNED),
+            egui::Stroke::new(1.0, danger),
         );
     }
     let mut x = start_x + subject_width + 6.0;
@@ -1248,7 +1252,7 @@ fn chain_row_content(
     }
 
     let (tail_text, tail_color) = match banned {
-        Some(reason) => (format!("已拉黑：{reason}"), CHAIN_BANNED),
+        Some(reason) => (format!("已拉黑：{reason}"), danger),
         None => match cert.payload.exp {
             Some(ts) => {
                 let text = license::format_time(ts);
