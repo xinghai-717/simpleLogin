@@ -9,6 +9,19 @@ name = "simplelogin"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
+# Workers 观测：日志要在这里打开，面板的 Logs 页和 `wrangler tail` 才看得到。
+# 代码里的结构化日志（worker/src/log.js，一行一个 JSON）就走这条通道，
+# 出错时可以用响应头里的 x-request-id 直接搜到同一次请求的所有行。
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+# 每次请求自动一行 invocation 日志（状态码、耗时、异常、CPU 时间）
+invocation_logs = true
+# 全量采集，排查问题时别被抽样跳过
+head_sampling_rate = 1
+
 # 域名绑定留在面板（Workers → 该 Worker → Settings → Domains & Routes）。
 # 这里不写 routes，wrangler 只更新代码，已有的自定义域不会被解绑；
 # 写死在配置里反而容易和面板上的绑定撞车，报 "domain is already in use"。

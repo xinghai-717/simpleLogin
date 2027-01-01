@@ -34,6 +34,35 @@
 两个都在面板配置：Workers → 该 Worker → Settings → Variables and Secrets。
 `GITHUB_TOKEN` 选了 Secret 之后就不会被部署覆盖，改代码不用重配。
 
+## 日志
+
+`wrangler.toml` 里开了 Workers 观测（`[observability]` + `[observability.logs]`，
+`invocation_logs = true`、抽样率 1），日志走 Cloudflare 的 Logs：
+
+- 面板：Workers → simplelogin → Logs（可实时看，也能按时间回查）
+- 命令行：`npx wrangler tail simplelogin --format pretty`（本地装了 wrangler 时）
+
+代码里的日志都在 `src/log.js`，统一输出**一行一个 JSON**：
+
+```json
+{"level":"error","event":"cert_kv_put_failed","ts":"2027-01-01T07:48:52.443Z","rid":"81e8ec04","key":"cert:abcd","serial":"abcd","error":{"name":"Error","message":"quota exceeded","stack":"..."}}
+```
+
+约定：
+
+- `rid` 是每次请求的短 id，同一次请求的所有日志都带同一个；出错的响应会带
+  `x-request-id: <rid>`（JSON 响应里也有 `request_id`），拿它去 Logs 里搜就能看到这次请求的全过程
+- `event` 命名是「名词_动词过去式」，可以直接按名字过滤，常用的有：
+  `manifest_upstream_failed`、`manifest_parse_failed`、`source_upstream_failed`、
+  `release_api_failed`、`release_asset_missing`、`release_download_failed`、
+  `cert_report_bad_json`、`cert_kv_put_failed`、`cert_kv_get_failed`、`cert_report_all_failed`、
+  `login_failed`、`login_locked`、`unhandled_exception`
+- `request` / `request_failed` 是每次请求的收尾行，带 `status`、`ms`、`colo`、`country`
+- 不写密码、Cookie、私钥；IP 会被 `maskIp` 掐成 `1.2.x.x` 这种，够定位又不留完整地址
+
+另外 `POST /cert/report` 的响应里现在会回 `{ saved, failed }`，KV 全部写失败时返回 500
+（提示看日志），只失败一部分仍然返回 200 并带 `failed` 计数。
+
 ## 维护证书黑名单
 
 改仓库根的 `cert/ban.json` 就够了，推上去 Worker 立刻转发生效，不用发版：

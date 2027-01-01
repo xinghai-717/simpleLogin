@@ -21,6 +21,7 @@
 import { ED25519_SOURCE } from './client_ed25519.js';
 import { CERTLIB_SOURCE } from './client_certs.js';
 import { CERT_HOME_CSS, CERT_HOME_UI_JS } from './cert_home.js';
+import { newRid, reqMeta, maskIp, logInfo, logWarn, logError } from './log.js';
 
 // 清单数据源，默认走 GitHub raw，避免 Worker 反向请求同 zone 域名
 const DEFAULT_MANIFEST_URL =
@@ -45,44 +46,78 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders() });
     }
 
-    switch (url.pathname) {
-      case '/last.json':
-        return proxyManifest(env);
-      case '/simple_login':
-        return pclManifest(env);
-      case '/simplelogin.exe':
-        return proxyExe(request, env);
-      case '/cert/ban.json':
-        return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单');
-      case '/cert/hwid.json':
-        return proxyJsonSource(env, 'HWID_SOURCE_URL', DEFAULT_HWID_URL, '签发白名单');
-      case '/cert/report':
-        if (request.method !== 'POST') return json({ code: -1, message: '请用 POST' }, 405);
-        return certReport(request, env);
-      case '/cert/login':
-        if (request.method !== 'POST') return redirectToCert();
-        return certLogin(request, env);
-      case '/cert/logout':
-        return certLogout();
-      case '/cert':
-      case '/cert/':
-        return certHome(env, request);
-      case '/cert/admin':
-      case '/cert/admin/':
-        return certAdminPage(env, request);
-      case '/cert/list.json':
-        return certListJson(env, request);
-      default:
-        return new Response('Not Found', { status: 404 });
+    const rid = newRid();
+    const meta = reqMeta(request, url, rid);
+    const started = Date.now();
+
+    let res;
+    try {
+      res = await route(request, env, url, rid);
+    } catch (e) {
+      // 兜底：handler 自己没接住的异常，响应里带 request_id，方便直接拿它搜日志
+      logError('unhandled_exception', e, meta);
+      res = json({ code: -1, message: '服务端出错，已记录日志', request_id: rid }, 500);
     }
+
+    const ms = Date.now() - started;
+    if (res.status >= 500) {
+      logWarn('request_failed', { ...meta, status: res.status, ms });
+    } else {
+      logInfo('request', { ...meta, status: res.status, ms });
+    }
+
+    // 出错的响应额外带上 x-request-id；正常响应不动它，免得包一层影响 exe 的流式下载
+    if (res.status >= 400 && !res.headers.has('x-request-id')) {
+      const headers = new Headers(res.headers);
+      headers.set('x-request-id', rid);
+      res = new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    }
+    return res;
   }
 };
+
+async function route(request, env, url, rid) {
+  switch (url.pathname) {
+    case '/last.json':
+      return proxyManifest(env, rid);
+    case '/simple_login':
+      return pclManifest(env, rid);
+    case '/simplelogin.exe':
+      return proxyExe(request, env, rid);
+    case '/cert/ban.json':
+      return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
+    case '/cert/hwid.json':
+      return proxyJsonSource(env, 'HWID_SOURCE_URL', DEFAULT_HWID_URL, '签发白名单', rid);
+    case '/cert/report':
+      if (request.method !== 'POST') {
+        logWarn('cert_report_wrong_method', { rid, method: request.method });
+        return json({ code: -1, message: '请用 POST' }, 405);
+      }
+      return certReport(request, env, rid);
+    case '/cert/login':
+      if (request.method !== 'POST') return redirectToCert();
+      return certLogin(request, env, rid);
+    case '/cert/logout':
+      return certLogout(request, rid);
+    case '/cert':
+    case '/cert/':
+      return certHome(env, request, rid);
+    case '/cert/admin':
+    case '/cert/admin/':
+      return certAdminPage(env, request, rid);
+    case '/cert/list.json':
+      return certListJson(env, request, rid);
+    default:
+      logInfo('not_found', { rid, path: url.pathname, method: request.method });
+      return new Response('Not Found', { status: 404 });
+  }
+}
 
 // ==========================================
 // 1. 原样代理 latest.json
 // ==========================================
-async function proxyManifest(env) {
-  const { text, error } = await fetchManifestText(env);
+async function proxyManifest(env, rid) {
+  const { text, error } = await fetchManifestText(env, rid);
   if (error) return error;
 
   return new Response(text, {
@@ -98,20 +133,27 @@ async function proxyManifest(env) {
 // ==========================================
 // 2. 翻译成 PCL 风格清单
 // ==========================================
-async function pclManifest(env) {
-  const { text, error } = await fetchManifestText(env);
+async function pclManifest(env, rid) {
+  const { text, error } = await fetchManifestText(env, rid);
   if (error) return error;
 
   let manifest;
   try {
     manifest = JSON.parse(text);
   } catch (e) {
+    logError('manifest_parse_failed', e, { rid, bytes: text.length, head: clip(text, 200) });
     return json({ code: -1, message: `更新清单不是合法 JSON: ${e.message}` }, 502);
   }
 
   const packages = manifest.packages || {};
   const pkg = packages[TARGET] || Object.values(packages)[0];
   if (!manifest.version || !pkg || !pkg.url) {
+    logError('manifest_incomplete', null, {
+      rid,
+      has_version: Boolean(manifest.version),
+      targets: Object.keys(packages).slice(0, 6),
+      picked: pkg ? Object.keys(pkg).slice(0, 8) : null
+    });
     return json({ code: -1, message: '更新清单缺少 version 或 packages' }, 502);
   }
 
@@ -135,15 +177,25 @@ async function pclManifest(env) {
 }
 
 // 拉清单文本，失败直接给好 Response
-async function fetchManifestText(env) {
+async function fetchManifestText(env, rid) {
+  const sourceUrl = env.SOURCE_URL || DEFAULT_MANIFEST_URL;
+  const host = safeHost(sourceUrl);
+  const t0 = Date.now();
+
   try {
-    const resp = await fetch(env.SOURCE_URL || DEFAULT_MANIFEST_URL, {
+    const resp = await fetch(sourceUrl, {
       // 不吃 CDN 缓存，跟着发版走
       cf: { cacheTtl: 0, cacheEverything: false },
       headers: { 'cache-control': 'no-cache' }
     });
 
     if (!resp.ok) {
+      logError('manifest_upstream_failed', null, {
+        rid,
+        host,
+        status: resp.status,
+        body: clip(await readTextSafe(resp), 300)
+      });
       return {
         error: new Response(JSON.stringify({ code: -1, message: `更新清单返回 ${resp.status}` }), {
           status: 502,
@@ -152,8 +204,11 @@ async function fetchManifestText(env) {
       };
     }
 
-    return { text: await resp.text() };
+    const text = await resp.text();
+    logInfo('manifest_fetched', { rid, host, status: resp.status, bytes: text.length, ms: Date.now() - t0 });
+    return { text };
   } catch (e) {
+    logError('manifest_fetch_failed', e, { rid, host, ms: Date.now() - t0 });
     return {
       error: new Response(JSON.stringify({ code: -1, message: `读取更新清单失败: ${e.message}` }), {
         status: 502,
@@ -166,8 +221,9 @@ async function fetchManifestText(env) {
 // ==========================================
 // 3. 原样代理证书黑名单
 // ==========================================
-async function proxyJsonSource(env, envKey, defaultUrl, label) {
+async function proxyJsonSource(env, envKey, defaultUrl, label, rid) {
   const url = env[envKey] || defaultUrl;
+  const host = safeHost(url);
   try {
     const resp = await fetch(url, {
       // 这类名单要能及时生效，不吃 CDN 缓存；客户端自己有本地缓存兜底
@@ -175,6 +231,13 @@ async function proxyJsonSource(env, envKey, defaultUrl, label) {
       headers: { 'cache-control': 'no-cache' }
     });
     if (!resp.ok) {
+      logError('source_upstream_failed', null, {
+        rid,
+        label,
+        host,
+        status: resp.status,
+        body: clip(await readTextSafe(resp), 300)
+      });
       return json({ code: -1, message: `${label}返回 ${resp.status}` }, 502);
     }
     return new Response(await resp.text(), {
@@ -182,6 +245,7 @@ async function proxyJsonSource(env, envKey, defaultUrl, label) {
       headers: jsonHeaders()
     });
   } catch (e) {
+    logError('source_fetch_failed', e, { rid, label, host });
     return json({ code: -1, message: `读取${label}失败: ${e.message}` }, 502);
   }
 }
@@ -189,7 +253,7 @@ async function proxyJsonSource(env, envKey, defaultUrl, label) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env) {
+async function proxyExe(request, env, rid) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
@@ -207,11 +271,25 @@ async function proxyExe(request, env) {
       }
     });
     if (!resp.ok) {
-      return new Response(`GitHub API Error: ${resp.status} - ${await resp.text()}`, { status: 502 });
+      const body = await readTextSafe(resp);
+      logError('release_api_failed', null, {
+        rid,
+        status: resp.status,
+        has_token: Boolean(env.GITHUB_TOKEN),
+        body: clip(body, 300)
+      });
+      return new Response(`GitHub API Error: ${resp.status} - ${body}`, { status: 502 });
     }
     const data = await resp.json();
     const asset = (data.assets || []).find((a) => a.name === 'simplelogin.exe');
-    if (!asset) return new Response('Release 里没有 simplelogin.exe', { status: 502 });
+    if (!asset) {
+      logError('release_asset_missing', null, {
+        rid,
+        tag: data.tag_name,
+        assets: (data.assets || []).map((a) => a.name).slice(0, 8)
+      });
+      return new Response('Release 里没有 simplelogin.exe', { status: 502 });
+    }
     assetUrl = asset.browser_download_url;
     await cache.put(
       cacheKey,
@@ -229,8 +307,22 @@ async function proxyExe(request, env) {
 
   const file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
   if (!file.ok && file.status !== 206) {
+    logError('release_download_failed', null, {
+      rid,
+      status: file.status,
+      host: safeHost(assetUrl),
+      range: request.headers.get('range'),
+      if_range: request.headers.get('if-range')
+    });
     return new Response('File not found on GitHub', { status: file.status });
   }
+  logInfo('release_stream', {
+    rid,
+    status: file.status,
+    bytes: file.headers.get('content-length'),
+    range: request.headers.get('range'),
+    method: request.method
+  });
 
   // HEAD 不能照抄上游的整套响应头：GitHub 那边会带 content-encoding 之类的
   // 编码头，配 null body 会被 Workers 判成非法响应，直接 500
@@ -270,18 +362,35 @@ const MAX_CERTS_PER_REPORT = 8;
  * 客户端检查更新时上报一次，落进 KV。
  * 只收公开字段（序列号/主体/签发者/等级/公钥/签名/时间），私钥永远不上来。
  */
-async function certReport(request, env) {
-  if (!env.CERTS) return json({ code: -1, message: 'KV 命名空间 CERTS 未绑定' }, 503);
+async function certReport(request, env, rid) {
+  if (!env.CERTS) {
+    logError('cert_report_no_kv', null, { rid, bindings: Object.keys(env || {}) });
+    return json({ code: -1, message: 'KV 命名空间 CERTS 未绑定' }, 503);
+  }
 
   let body;
   try {
     body = await request.json();
-  } catch {
+  } catch (e) {
+    logWarn('cert_report_bad_json', {
+      rid,
+      content_type: request.headers.get('content-type'),
+      length: request.headers.get('content-length'),
+      ua: clip(request.headers.get('user-agent'), 80),
+      error: e.message
+    });
     return json({ code: -1, message: '请求体不是合法 JSON' }, 400);
   }
 
   const certs = Array.isArray(body.certs) ? body.certs.slice(0, MAX_CERTS_PER_REPORT) : [];
-  if (certs.length === 0) return json({ code: -1, message: '没有可上报的证书' }, 400);
+  if (certs.length === 0) {
+    logWarn('cert_report_empty', {
+      rid,
+      body_keys: Object.keys(body || {}).slice(0, 8),
+      certs_type: typeof body.certs
+    });
+    return json({ code: -1, message: '没有可上报的证书' }, 400);
+  }
 
   const now = new Date().toISOString();
   const country = (request.cf && request.cf.country) || '';
@@ -290,15 +399,21 @@ async function certReport(request, env) {
   const os = clip(body.os, 16);
 
   let saved = 0;
+  let failed = 0;
   for (const raw of certs) {
     const serial = clip(raw && raw.serial, 64);
-    if (!serial) continue;
+    if (!serial) {
+      logWarn('cert_report_skip_no_serial', { rid, keys: raw ? Object.keys(raw).slice(0, 8) : null });
+      continue;
+    }
 
     const key = CERT_PREFIX + serial;
     let old = null;
     try {
       old = await env.CERTS.get(key, 'json');
-    } catch {
+    } catch (e) {
+      // 读旧记录失败不影响这次写入，但要让日志能看出是 KV 的问题
+      logWarn('cert_kv_get_failed', { rid, key, error: e && e.message });
       old = null;
     }
 
@@ -323,22 +438,45 @@ async function certReport(request, env) {
       ua
     };
 
-    await env.CERTS.put(key, JSON.stringify(record));
-    saved++;
+    try {
+      await env.CERTS.put(key, JSON.stringify(record));
+      saved++;
+    } catch (e) {
+      failed++;
+      logError('cert_kv_put_failed', e, {
+        rid,
+        key,
+        serial,
+        level: record.level,
+        seen_count: record.seen_count,
+        bytes: JSON.stringify(record).length
+      });
+    }
   }
 
-  return json({ code: 0, data: { saved } });
+  if (saved === 0 && failed > 0) {
+    logError('cert_report_all_failed', null, { rid, failed, app, os });
+    return json({ code: -1, message: '写入 KV 全部失败，详情见 Worker 日志', saved: 0, failed }, 500);
+  }
+
+  logInfo('cert_report_done', { rid, saved, failed, app, os, country, total: certs.length });
+  return json({ code: 0, data: { saved, failed } });
 }
 
 /** 把 KV 里登记的证书全读出来，最近上报的排前面 */
-async function readAllCerts(env) {
+async function readAllCerts(env, rid) {
   const items = [];
   let cursor;
+  let failed = 0;
   do {
     const page = await env.CERTS.list({ prefix: CERT_PREFIX, cursor, limit: 1000 });
     const values = await Promise.all(
       page.keys.map((k) =>
-        env.CERTS.get(k.name, 'json').catch(() => null)
+        env.CERTS.get(k.name, 'json').catch((e) => {
+          failed++;
+          logWarn('cert_kv_get_failed', { rid, key: k.name, error: e && e.message });
+          return null;
+        })
       )
     );
     for (const v of values) {
@@ -350,6 +488,7 @@ async function readAllCerts(env) {
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
 
+  if (failed > 0) logWarn('cert_list_partial', { rid, failed, total: items.length });
   items.sort((a, b) => String(b.last_seen || '').localeCompare(String(a.last_seen || '')));
   return items;
 }
@@ -364,15 +503,21 @@ const LOGIN_WINDOW = 10 * 60 * 1000; // 失败计数窗口 10 分钟
 const LOGIN_LOCK_STEPS = [60, 300, 900, 3600]; // 触发后锁定时长阶梯（秒）
 const LOGIN_PREFIX = 'rl:login:';
 
-async function certListJson(env, request) {
-  if (!env.CERTS) return json({ code: -1, message: 'KV 命名空间 CERTS 未绑定' }, 503);
+async function certListJson(env, request, rid) {
+  if (!env.CERTS) {
+    logError('cert_list_no_kv', null, { rid });
+    return json({ code: -1, message: 'KV 命名空间 CERTS 未绑定' }, 503);
+  }
   const session = await verifySession(request, env);
-  if (!session) return json({ code: -1, message: '登录后才能读取，请先访问 /cert/admin' }, 401);
-  const items = await readAllCerts(env);
+  if (!session) {
+    logWarn('cert_list_unauthorized', { rid, has_cookie: Boolean(readCookie(request, SESSION_COOKIE)) });
+    return json({ code: -1, message: '登录后才能读取，请先访问 /cert/admin' }, 401);
+  }
+  const items = await readAllCerts(env, rid);
   return json({ code: 0, data: { total: items.length, certs: items } });
 }
 
-async function certHome(env, request) {
+async function certHome(env, request, rid) {
   const session = await verifySession(request, env);
   const hoursLeft = session ? Math.max(0, Math.round((session * 1000 - Date.now()) / 3600000)) : 0;
   const adminReady = Boolean(env.CERTS && env.CERT_ADMIN_PASSWORD);
@@ -382,10 +527,11 @@ async function certHome(env, request) {
   });
 }
 
-async function certAdminPage(env, request) {
+async function certAdminPage(env, request, rid) {
   const headers = htmlHeaders();
 
   if (!env.CERTS) {
+    logError('cert_admin_no_kv', null, { rid });
     return new Response(
       renderNotice(
         '存储还没就绪',
@@ -399,6 +545,7 @@ async function certAdminPage(env, request) {
   }
 
   if (!env.CERT_ADMIN_PASSWORD) {
+    logError('cert_admin_no_password', null, { rid });
     return new Response(
       renderNotice(
         '还没设置访问密码',
@@ -423,8 +570,10 @@ async function certAdminPage(env, request) {
   let items = [];
   let warn = null;
   try {
-    items = await readAllCerts(env);
+    items = await readAllCerts(env, rid);
   } catch (e) {
+    // 页面照常渲染，只是顶部挂一条提示，具体原因进日志
+    logError('cert_page_read_failed', e, { rid });
     warn = `读取 KV 失败：${e.message}`;
   }
 
@@ -432,10 +581,11 @@ async function certAdminPage(env, request) {
   return new Response(renderPage(items, { warn, hoursLeft }), { status: 200, headers });
 }
 
-async function certLogin(request, env) {
+async function certLogin(request, env, rid) {
   const headers = htmlHeaders();
 
   if (!env.CERT_ADMIN_PASSWORD) {
+    logError('login_not_configured', null, { rid });
     return new Response(renderNotice('还没设置访问密码', ['CERT_ADMIN_PASSWORD 未配置，先加这个 Secret。']), {
       status: 503,
       headers
@@ -450,6 +600,12 @@ async function certLogin(request, env) {
 
   if (state.locked_until > now) {
     const lockedFor = Math.ceil((state.locked_until - now) / 1000);
+    logWarn('login_locked', {
+      rid,
+      ip: maskIp(ip),
+      locked_for: lockedFor,
+      lock_level: state.lock_level
+    });
     return new Response(renderLogin({ error: '尝试次数过多，暂时锁定', lockedFor, attemptsLeft: 0, next: target }), {
       status: 429,
       headers: { ...headers, 'Retry-After': String(lockedFor) }
@@ -472,6 +628,17 @@ async function certLogin(request, env) {
     const next = nextLockState(state, now);
     await writeLoginState(env, ip, next);
     const lockedFor = next.locked_until > Date.now() ? Math.ceil((next.locked_until - Date.now()) / 1000) : 0;
+    logWarn('login_failed', {
+      rid,
+      ip: maskIp(ip),
+      user: clip(form.user, 32),
+      user_ok: userOk,
+      pass_ok: passOk,
+      has_password_field: Boolean(form.password),
+      fails: next.fails,
+      locked_for: lockedFor,
+      ajax: Boolean(form.ajax)
+    });
     if (form.ajax) {
       return json(
         { code: -1, message: lockedFor ? '尝试次数过多，暂时锁定' : '账号或密码不对', locked_for: lockedFor },
@@ -491,6 +658,7 @@ async function certLogin(request, env) {
 
   await writeLoginState(env, ip, { fails: 0, first_at: now, lock_level: 0, locked_until: 0 });
   const token = await issueSession(env);
+  logInfo('login_ok', { rid, ip: maskIp(ip), user: clip(form.user, 32), next: target });
 
   if (form.ajax) {
     return new Response(JSON.stringify({ code: 0, data: { expires_in: SESSION_TTL, next: target } }), {
@@ -504,7 +672,11 @@ async function certLogin(request, env) {
   });
 }
 
-function certLogout() {
+function certLogout(request, rid) {
+  logInfo('logout', {
+    rid,
+    ip: maskIp(request.headers.get('cf-connecting-ip') || request.headers.get('x-forwarded-for'))
+  });
   return new Response(null, {
     status: 303,
     headers: {
@@ -1915,6 +2087,24 @@ function normLevel(value) {
   if (raw.startsWith('L')) return clip(raw, 24);
   const n = Number(raw);
   return Number.isFinite(n) && n > 0 ? `L${n}` : clip(raw, 24);
+}
+
+/** 只留 host，日志里不写完整 URL（query 里可能有敏感参数） */
+function safeHost(rawUrl) {
+  try {
+    return new URL(rawUrl).host;
+  } catch {
+    return 'invalid-url';
+  }
+}
+
+/** 读上游错误响应体，读不出来也不能让日志把主流程带崩 */
+async function readTextSafe(resp) {
+  try {
+    return await resp.text();
+  } catch (e) {
+    return `（读响应体失败：${e && e.message}）`;
+  }
 }
 
 function clip(value, max) {
