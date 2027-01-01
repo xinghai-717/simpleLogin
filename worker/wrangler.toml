@@ -19,6 +19,8 @@ compatibility_date = "2026-12-01"
 [vars]
 # SOURCE_URL = "https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/latest.json"
 
+# CERT_ADMIN_PASSWORD 也是 secret：登记页的登录密码，不配的话 /cert 只显示「还没设置访问密码」。
+#
 # GITHUB_TOKEN 是 secret，别写进这个文件（会被提交进 git）。
 # 它在面板 Workers → 该 Worker → Settings → Variables and Secrets 里加，
 # 类型选 Secret，值是 GitHub PAT（public repo 只读权限就够）。
