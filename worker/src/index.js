@@ -954,6 +954,9 @@ async function proxyExe(request, env, rid, ctx, pathRev) {
   outHeaders.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
   // 带版本号的地址内容不会变，让边缘和浏览器都长缓存；不带版本号的留短 TTL，
   // 免得下次发版时有人从缓存里下到旧包
+  // 标记这份响应是哪个版本、哪次请求生成的，用来核对边缘缓存有没有串版本
+  outHeaders.set('x-exe-rev', rev || 'latest');
+  outHeaders.set('x-exe-rid', rid);
   outHeaders.set(
     'Cache-Control',
     rev ? `public, max-age=${EXE_CACHE_SECONDS}, immutable` : `public, max-age=${EXE_CACHE_SECONDS_SHORT}`
