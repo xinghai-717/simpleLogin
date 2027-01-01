@@ -131,10 +131,15 @@ pub fn cleanup_partial_downloads() {
     }
 }
 
-fn get_manifest_url() -> &'static str {
-    // 这里必须看编译期：debug 构建指向本地调试服务器，
-    // 反过来 release 包不能因为「切到调试模式」就跑去拉 localhost 的清单，那样更新会直接坏掉
-    if cfg!(debug_assertions) {
+/// shipup 自己兜底去拉的原生格式清单地址
+///
+/// 这里必须看编译期：debug 构建指向本地调试服务器，
+/// 反过来 release 包不能因为「切到调试模式」就跑去拉 localhost 的清单，那样更新会直接坏掉。
+/// 强制测试是例外——测试要打真端点，指 localhost 必然拉不到，测试也就无从做起。
+fn get_manifest_url(force_test: bool) -> &'static str {
+    if force_test {
+        "https://simplelogin.wrh6.qzz.io/last.json"
+    } else if cfg!(debug_assertions) {
         "http://localhost:8080/last.json"
     } else {
         "https://simplelogin.wrh6.qzz.io/last.json"
@@ -169,7 +174,9 @@ fn build_updater(sources: Vec<PclProvider>, force_any_version: bool) -> shipup::
     let mut builder = builder
         .provider(ChainProvider::new(sources))
         .require_signature(false)
-        .manifest_url(get_manifest_url())
+        // 强制测试时把兜底的静态端点也指到线上：目前发布的 4.0.0 清单还没有 sig，
+        // PCL 源会被我们自己的验签拦下，靠这个兜底才能真的走到下载
+        .manifest_url(get_manifest_url(force_any_version))
         .public_key(include_str!(".././keys/ed25519.pub"))
         // reqwest 的 timeout 是整个请求的总时长（含读完响应体），不是空闲超时。
         // 分片把单个请求缩到 4 MiB，但极慢的网下仍可能超过 30 秒；留 120 秒，
