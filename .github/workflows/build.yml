@@ -6,6 +6,11 @@ on:
       - master
   pull_request:
   workflow_dispatch:
+    inputs:
+      build_macos:
+        description: '同时构建 macOS .app（默认不构建）'
+        type: boolean
+        default: false
 
 # 同一分支连续 push 时，取消上一次还没跑完的构建
 concurrency:
@@ -133,8 +138,21 @@ jobs:
           frs.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
           frs.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
           frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
+          web.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
+          web.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
+          web.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
           EOF
           chmod 600 ~/.ssh/known_hosts
+
+      - name: 诊断远端目录
+        if: steps.cred.outputs.have == '1'
+        continue-on-error: true
+        run: |
+          SSH_CMD="ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          for path in /home/pfs/project/simplelogin /home/pfs/project/simplelogin/Debug /home/pfs/project/simplelogin/Debug/Windows; do
+            echo "── $path"
+            rsync --list-only -e "$SSH_CMD" "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$path" 2>&1 | head -15 || true
+          done
 
       - name: 上传 exe 到 FRS
         if: steps.cred.outputs.have == '1'
@@ -142,27 +160,22 @@ jobs:
           set -uo pipefail
           ls -lh dist
           SSH_CMD="ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-          # FRS 的登录名是 <用户名>,<项目名>；--mkpath 让缺失的 Debug/Windows 自动建出来。
-          # 不 --delete：历史 debug 包留着，免得刚传上去就把旧链接删了。
-          tries=(
-            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH"
-            "$SF_USER@$SF_FRS_HOST:$SF_DEBUG_PATH"
-            "$SF_USER@web.sourceforge.net:$SF_DEBUG_PATH"
-          )
-          ok=0
-          for dest in "${tries[@]}"; do
+          # SourceForge 的 rsync 包装器只放行少数据项：--mkpath / --chmod 之类的会被
+          # 直接拒掉（rsyncsh: rsync option not allowed）。所以这里只用 -avz，
+          # 目标目录必须已经存在（最后一级可以由 rsync 自己建，父级建不了）。
+          for dest in \
+            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH/" \
+            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH" \
+            "$SF_USER@$SF_FRS_HOST:$SF_DEBUG_PATH/"; do
             echo "── 尝试 $dest"
-            if rsync -avz --mkpath --chmod=F644 -e "$SSH_CMD" dist/ "$dest"; then
+            if rsync -avz -e "$SSH_CMD" dist/ "$dest"; then
               echo "::notice::上传成功：$dest"
-              ok=1
-              break
+              exit 0
             fi
             echo "   失败，换下一种写法"
           done
-          if [ "$ok" -ne 1 ]; then
-            echo "::error::三种写法都失败，检查 SOURCEFORGE_SSH_KEY 是否与 SourceForge 账户上的公钥配对、以及 FRS 的 Debug/Windows 目录是否可写"
-            exit 1
-          fi
+          echo "::error::上传失败。可能是 Debug/Windows 目录还不存在（FRS 的目录要在 SourceForge 网页上先建），或 SOURCEFORGE_SSH_KEY 与账户上的公钥不配对"
+          exit 1
 
       - name: 复核远端文件
         if: steps.cred.outputs.have == '1'
@@ -249,9 +262,9 @@ jobs:
 
   macos-debug:
     name: macOS arm64-apple-darwin (debug, .app)
-    # 只在 push / 手动触发跑：macOS runner 比 Linux 贵，PR 上没必要每次都编。
-    # 产物是 ad-hoc 签名的 debug 版 .app，用来验证适配，不是正式发布包。
-    if: github.event_name != 'pull_request'
+    # 平时不编：macOS runner 按分钟计费，push 一次就编一次太浪费。
+    # 只有手动触发（Actions 页点 Run workflow）并勾了 build_macos 才跑。
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.build_macos == 'true'
     runs-on: macos-latest
     # 放在 job 级别：打包脚本要拿它写进 Info.plist，之前只在编译那一步 export，
     # 结果 .app 里的 commit 一直是 local
