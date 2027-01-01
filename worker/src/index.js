@@ -111,7 +111,7 @@ async function route(request, env, url, rid) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, ctx, rid);
+      return proxyExe(request, env, rid);
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -776,7 +776,7 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, ctx, rid) {
+async function proxyExe(request, env, rid) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
@@ -796,10 +796,21 @@ async function proxyExe(request, env, ctx, rid) {
     if (v) fwd.set(h, v);
   }
 
+  // 带缓存参数抓一次。运行时不认这几个参数时降级成普通抓取——
+  // 缓存只是加速，绝不能因为它让下载整条挂掉
+  const fetchAsset = async (url) => {
+    try {
+      return await fetch(url, { headers: fwd, redirect: 'follow', cf: edgeOpts });
+    } catch (e) {
+      logWarn('edge_cache_hint_rejected', { rid, url_host: safeHost(url), error: e && e.message });
+      return fetch(url, { headers: fwd, redirect: 'follow' });
+    }
+  };
+
   // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
   // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
   let assetUrl = RELEASE_DIRECT_URL;
-  let file = await fetch(assetUrl, { headers: fwd, redirect: 'follow', cf: edgeOpts });
+  let file = await fetchAsset(assetUrl);
   if (!file.ok && file.status !== 206) {
     logWarn('release_direct_failed', {
       rid,
@@ -853,7 +864,7 @@ async function proxyExe(request, env, ctx, rid) {
     }
     // 只有走了 API 回落才需要重新抓：直链那次拿到的 body 直接往下用，
     // 以前这里无条件再抓一遍，等于每个请求都从 GitHub 拉两份整包
-    file = await fetch(assetUrl, { headers: fwd, redirect: 'follow', cf: edgeOpts });
+    file = await fetchAsset(assetUrl);
   }
   if (!file.ok && file.status !== 206) {
     logError('release_download_failed', null, {
