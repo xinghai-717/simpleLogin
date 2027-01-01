@@ -1155,14 +1155,18 @@ function renderPage(items, meta) {
   const l3 = count('L3');
   const l2 = count('L2');
   const l1 = count('L1');
-  const latest = items[0] ? formatTime(items[0].last_seen) : '—';
+  // Worker 运行在 UTC，服务端只出兜底文本（明确标 UTC），
+  // 真正展示的本地时间由页面脚本按浏览器时区换算。
+  const latest = items[0] ? `${formatTime(items[0].last_seen)} UTC` : '—';
+  const latestIso = items[0] ? items[0].last_seen || '' : '';
 
   const enriched = items.map((c) => ({
     ...c,
-    t_first: formatTime(c.first_seen),
-    t_last: formatTime(c.last_seen),
-    t_iat: c.iat ? formatTime(new Date(c.iat * 1000).toISOString()) : '—',
-    t_exp: c.exp ? formatTime(new Date(c.exp * 1000).toISOString()) : '永久',
+    t_first: `${formatTime(c.first_seen)} UTC`,
+    t_last: `${formatTime(c.last_seen)} UTC`,
+    t_iat: c.iat ? `${formatTime(new Date(c.iat * 1000).toISOString())} UTC` : '—',
+    t_exp: c.exp ? `${formatTime(new Date(c.exp * 1000).toISOString())} UTC` : '永久',
+    exp_iso: c.exp ? new Date(c.exp * 1000).toISOString() : '',
     expired: Boolean(c.exp && c.exp * 1000 < Date.now())
   }));
 
@@ -1178,10 +1182,10 @@ function renderPage(items, meta) {
         <td>${esc(c.subject || '—')}</td>
         <td class="muted">${esc(c.issuer || '—')}</td>
         <td class="muted mono">${esc((c.versions || []).join(', ') || '—')}</td>
-        <td class="muted">${esc(c.t_first)}</td>
-        <td>${esc(c.t_last)}</td>
+        <td class="muted" data-ts="${esc(c.first_seen || '')}">${esc(c.t_first)}</td>
+        <td data-ts="${esc(c.last_seen || '')}">${esc(c.t_last)}</td>
         <td class="num">${esc(String(c.seen_count || 0))}</td>
-        <td class="muted${expiredCls}">${esc(c.t_exp)}</td>
+        <td class="muted${expiredCls}"${c.exp_iso ? ` data-ts="${esc(c.exp_iso)}"` : ''}>${esc(c.t_exp)}</td>
       </tr>`;
     })
     .join('');
@@ -1241,6 +1245,17 @@ window.__CERT_DATA__ = ${dataJson};
 <script>
 (function () {
   var DATA = window.__CERT_DATA__ || [];
+
+  // 服务端跑在 UTC，这里统一按访问者浏览器时区显示
+  function pad2(n) { return String(n).length < 2 ? '0' + n : String(n); }
+  function fmtLocal(value) {
+    if (value === null || value === undefined || value === '') return '\u2014';
+    var d = new Date(typeof value === 'number' ? value : String(value));
+    if (isNaN(d.getTime())) return '\u2014';
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) +
+      ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+
   var NODE_W = 218, NODE_H = 78, GAP_X = 28, GAP_Y = 96;
   var body = document.body;
   var stage = document.getElementById('stage');
@@ -1415,7 +1430,7 @@ window.__CERT_DATA__ = ${dataJson};
 
     var meta = document.createElement('div');
     meta.className = 'node-meta';
-    meta.textContent = (c.seen_count || 0) + ' 次 · ' + (c.t_last || '—');
+    meta.textContent = (c.seen_count || 0) + ' 次 · ' + fmtLocal(c.last_seen);
     el.appendChild(meta);
 
     stage.appendChild(el);
@@ -1483,10 +1498,10 @@ window.__CERT_DATA__ = ${dataJson};
       kvRow('客户端', (c.versions || []).join(', ') || '—') +
       kvRow('平台', (c.platforms || []).join(', ') || '—') +
       kvRow('上报次数', String(c.seen_count || 0)) +
-      kvRow('首次上报', c.t_first || '—') +
-      kvRow('最近上报', c.t_last || '—') +
-      kvRow('签发时间', c.t_iat || '—') +
-      kvRow('到期', c.t_exp || '—', false, c.expired) +
+      kvRow('首次上报', fmtLocal(c.first_seen)) +
+      kvRow('最近上报', fmtLocal(c.last_seen)) +
+      kvRow('签发时间', c.iat ? fmtLocal(c.iat * 1000) : '\u2014') +
+      kvRow('到期', c.exp ? fmtLocal(c.exp_iso) : '永久', false, c.expired) +
       kvRow('最大深度', c.max_depth == null ? '—' : String(c.max_depth)) +
       '</dl>' +
       '<h4>信任链</h4><div class="chain-path">' + chips + '</div>' +
@@ -1666,6 +1681,12 @@ window.__CERT_DATA__ = ${dataJson};
     });
   }
 
+  // ---------- 时间换算：把服务端渲染的 UTC 兜底文本改成访问者本地时间 ----------
+  Array.prototype.forEach.call(document.querySelectorAll('[data-ts]'), function (el) {
+    var iso = el.getAttribute('data-ts');
+    if (iso) el.textContent = fmtLocal(iso);
+  });
+
   // ---------- 初始化 ----------
   var saved = 'tree';
   try { saved = localStorage.getItem('cert-view') || 'tree'; } catch (e) {}
@@ -1691,7 +1712,7 @@ ${brandBar(rightBar)}
     <div class="stat"><div class="k">L3</div><div class="v">${l3}</div></div>
     <div class="stat"><div class="k">L2</div><div class="v">${l2}</div></div>
     <div class="stat"><div class="k">L1</div><div class="v">${l1}</div></div>
-    <div class="stat"><div class="k">最近上报</div><div class="v" style="font-size:15px;padding-top:8px">${esc(latest)}</div></div>
+    <div class="stat"><div class="k">最近上报</div><div class="v" style="font-size:15px;padding-top:8px" data-ts="${esc(latestIso)}">${esc(latest)}</div></div>
   </div>
 
   ${warn}
@@ -1702,6 +1723,13 @@ ${brandBar(rightBar)}
     <a href="/cert/list.json">/cert/list.json</a>（需要同一个登录 Cookie）
   </footer>
 </main>
+
+<noscript>
+  <style>
+    #pane-table { display: block !important; }
+    #pane-tree, .seg { display: none !important; }
+  </style>
+</noscript>
 
 <div class="scrim" id="scrim"></div>
 <aside class="drawer" id="drawer" aria-hidden="true">
