@@ -87,8 +87,8 @@ pub struct AccentChoice {
 impl Default for AccentChoice {
     fn default() -> Self {
         Self {
-            preset: AccentPreset::Github,
-            custom: [0x08, 0x87, 0x2b],
+            preset: AccentPreset::Ocean,
+            custom: [0x0b, 0x5f, 0xc4],
         }
     }
 }
