@@ -45,6 +45,13 @@
 
 见 [下载与安装](Download) 里的 SmartScreen 和杀软说明；exe 是单文件打包，容易被误判。
 
+## 发现安全漏洞该往哪报
+
+**不要开公开 issue**（等于把利用方法公开）。走 GitHub 的私密漏洞报告
+<https://github.com/xinghai-717/simpleLogin/security/advisories/new>，
+或发邮件到 <xinghai_717@outlook.com>，主题加 `[SECURITY]` 前缀。
+哪些算漏洞、多久会回复、测试边界，都写在仓库的 [SECURITY.md](https://github.com/xinghai-717/simpleLogin/blob/master/SECURITY.md)。
+
 ## 会不会上传我的账号密码
 
 不会。密码存进 Windows 凭据管理器，程序自己不留明文、不联网上报。程序联网只做三件事：探门户、查更新清单、拉公告。

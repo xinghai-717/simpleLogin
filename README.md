@@ -285,6 +285,11 @@ SF 用户名与 GitHub 不同时再加 `SOURCEFORGE_USER`，否则默认 `xingha
 GitHub wiki 那条要仓库先初始化过一次（Wiki 页点一次「Create the first page」），
 没初始化时工作流打印提示并跳过，不判失败。
 
+## 安全
+
+发现安全问题**不要开公开 issue**，走 GitHub 的私密漏洞报告（仓库 Security → Report a vulnerability），
+或发邮件到 <xinghai_717@outlook.com>。范围、时限、测试边界都写在 [SECURITY.md](SECURITY.md) 里。
+
 ## 许可
 
 GPL-3.0，见 [LICENSE](LICENSE)。

@@ -45,6 +45,8 @@ function inline(text) {
     return `<a href="${esc(target)}"${attrs}>${label}</a>`;
   });
   s = s.replace(/&lt;(https?:\/\/[^\s&]+)&gt;/g, '<a href="$1" target="_blank" rel="noreferrer">$1</a>');
+  // 尖括号包起来的邮箱也变成 mailto，和 GitHub 的渲染保持一致
+  s = s.replace(/&lt;([^\s&<>]+@[^\s&<>]+)&gt;/g, '<a href="mailto:$1">$1</a>');
   s = s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[Number(i)])}</code>`);
   return s;
 }
