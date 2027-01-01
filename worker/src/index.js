@@ -7,12 +7,20 @@
  * GET /cert/ban.json    -> 原样代理仓库里的证书黑名单 cert/ban.json
  * GET /cert/hwid.json   -> 原样代理仓库里的签发白名单 cert/hwid.json
  * POST /cert/report     -> 客户端检查更新时上报证书公开信息，落 KV
- * GET /cert             -> 证书登记网页（Cloudflare 风格，表格 + 树状图），登录后可见
+ * GET /cert             -> 证书工具首页：签发证书 + 查验证书，都在浏览器本地做，不用登录
+ * GET /cert/admin       -> 证书后台（表格 + 树状图 + 详情抽屉），登录后可见
  * POST /cert/login      -> 登录（密码 + 24 小时 HttpOnly Cookie，带限速防爆破）
  * GET /cert/logout      -> 退出登录，清 Cookie
  * GET /cert/list.json   -> 同样的数据给机器看，需要同一个登录 Cookie
  * 其他路径              -> 404
+ *
+ * 注意：签发/查验用的 Ed25519 和证书链规则是整段内嵌到页面里的脚本，
+ * 源码在 client_ed25519.js、client_certs.js 里（只作为字符串打包，不在 Worker 里执行），
+ * 规则与 tools/certchain.py 逐条对齐，改动要两边一起改。
  */
+import { ED25519_SOURCE } from './client_ed25519.js';
+import { CERTLIB_SOURCE } from './client_certs.js';
+import { CERT_HOME_CSS, CERT_HOME_UI_JS } from './cert_home.js';
 
 // 清单数据源，默认走 GitHub raw，避免 Worker 反向请求同 zone 域名
 const DEFAULT_MANIFEST_URL =
@@ -58,7 +66,10 @@ export default {
         return certLogout();
       case '/cert':
       case '/cert/':
-        return certPage(env, request);
+        return certHome(env, request);
+      case '/cert/admin':
+      case '/cert/admin/':
+        return certAdminPage(env, request);
       case '/cert/list.json':
         return certListJson(env, request);
       default:
@@ -356,12 +367,22 @@ const LOGIN_PREFIX = 'rl:login:';
 async function certListJson(env, request) {
   if (!env.CERTS) return json({ code: -1, message: 'KV 命名空间 CERTS 未绑定' }, 503);
   const session = await verifySession(request, env);
-  if (!session) return json({ code: -1, message: '登录后才能读取，请先访问 /cert' }, 401);
+  if (!session) return json({ code: -1, message: '登录后才能读取，请先访问 /cert/admin' }, 401);
   const items = await readAllCerts(env);
   return json({ code: 0, data: { total: items.length, certs: items } });
 }
 
-async function certPage(env, request) {
+async function certHome(env, request) {
+  const session = await verifySession(request, env);
+  const hoursLeft = session ? Math.max(0, Math.round((session * 1000 - Date.now()) / 3600000)) : 0;
+  const adminReady = Boolean(env.CERTS && env.CERT_ADMIN_PASSWORD);
+  return new Response(renderCertHome({ session: Boolean(session), hoursLeft, adminReady }), {
+    status: 200,
+    headers: htmlHeaders()
+  });
+}
+
+async function certAdminPage(env, request) {
   const headers = htmlHeaders();
 
   if (!env.CERTS) {
@@ -393,10 +414,10 @@ async function certPage(env, request) {
 
   const session = await verifySession(request, env);
   if (!session) {
-    return new Response(renderLogin({ error: null, lockedFor: 0, attemptsLeft: LOGIN_MAX_FAILS }), {
-      status: 200,
-      headers
-    });
+    return new Response(
+      renderLogin({ error: null, lockedFor: 0, attemptsLeft: LOGIN_MAX_FAILS, next: '/cert/admin' }),
+      { status: 200, headers }
+    );
   }
 
   let items = [];
@@ -424,16 +445,17 @@ async function certLogin(request, env) {
   const ip = clientIp(request);
   const now = Date.now();
   const state = await readLoginState(env, ip);
+  const form = await readLoginBody(request);
+  const target = safeNext(form.next || '/cert/admin');
 
   if (state.locked_until > now) {
     const lockedFor = Math.ceil((state.locked_until - now) / 1000);
-    return new Response(renderLogin({ error: '尝试次数过多，暂时锁定', lockedFor, attemptsLeft: 0 }), {
+    return new Response(renderLogin({ error: '尝试次数过多，暂时锁定', lockedFor, attemptsLeft: 0, next: target }), {
       status: 429,
       headers: { ...headers, 'Retry-After': String(lockedFor) }
     });
   }
 
-  const form = await readLoginBody(request);
   const expectedUser = String(env.CERT_ADMIN_USER || 'admin').trim();
   const userOk = timingSafeEqual(
     await hmacHex('simplelogin|cert-user', String(form.user || '').trim().toLowerCase()),
@@ -460,7 +482,8 @@ async function certLogin(request, env) {
       renderLogin({
         error: lockedFor ? '尝试次数过多，暂时锁定' : '账号或密码不对',
         lockedFor,
-        attemptsLeft: Math.max(0, LOGIN_MAX_FAILS - (next.fails || 0))
+        attemptsLeft: Math.max(0, LOGIN_MAX_FAILS - (next.fails || 0)),
+        next: target
       }),
       { status: lockedFor ? 429 : 401, headers }
     );
@@ -470,14 +493,14 @@ async function certLogin(request, env) {
   const token = await issueSession(env);
 
   if (form.ajax) {
-    return new Response(JSON.stringify({ code: 0, data: { expires_in: SESSION_TTL } }), {
+    return new Response(JSON.stringify({ code: 0, data: { expires_in: SESSION_TTL, next: target } }), {
       status: 200,
       headers: { ...jsonHeaders(), 'Set-Cookie': sessionCookie(token) }
     });
   }
   return new Response(null, {
     status: 303,
-    headers: { Location: '/cert', 'Set-Cookie': sessionCookie(token), 'Cache-Control': 'no-store' }
+    headers: { Location: target, 'Set-Cookie': sessionCookie(token), 'Cache-Control': 'no-store' }
   });
 }
 
@@ -611,17 +634,24 @@ async function readLoginBody(request) {
   if (type.includes('application/json')) {
     try {
       const body = await request.json();
-      return { user: body.user, password: body.password, ajax: true };
+      return { user: body.user, password: body.password, next: body.next, ajax: true };
     } catch {
       return { ajax: true };
     }
   }
   try {
     const form = await request.formData();
-    return { user: form.get('user'), password: form.get('password'), ajax };
+    return { user: form.get('user'), password: form.get('password'), next: form.get('next'), ajax };
   } catch {
     return { ajax };
   }
+}
+
+/** 登录后只允许跳回本站路径，避免被拿来做开放重定向 */
+function safeNext(next) {
+  const raw = String(next || '').trim();
+  if (!raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/cert/admin';
+  return raw;
 }
 
 function htmlHeaders() {
@@ -636,7 +666,7 @@ function htmlHeaders() {
 }
 
 function redirectToCert() {
-  return new Response(null, { status: 303, headers: { Location: '/cert', 'Cache-Control': 'no-store' } });
+  return new Response(null, { status: 303, headers: { Location: '/cert/admin', 'Cache-Control': 'no-store' } });
 }
 
 // ==========================================
@@ -1002,6 +1032,7 @@ function pageCss() {
     * { animation: none !important; transition: none !important; }
     .node { opacity: 1; transform: none; }
   }
+  ${CERT_HOME_CSS}
   `;
 }
 
@@ -1021,7 +1052,7 @@ function brandBar(right) {
   return `<header>
   <div class="bar">
     <span class="mark">SL</span>
-    <span class="brand">SimpleLogin<span>证书登记</span></span>
+    <span class="brand">SimpleLogin<span>证书工具</span></span>
     ${right ? `<div class="bar-right">${right}</div>` : ''}
   </div>
 </header>`;
@@ -1043,19 +1074,21 @@ ${brandBar('')}
 // ==========================================
 // 5.3 登录页
 // ==========================================
-function renderLogin({ error, lockedFor, attemptsLeft }) {
+function renderLogin({ error, lockedFor, attemptsLeft, next }) {
   const locked = lockedFor > 0;
+  const target = safeNext(next);
   const attemptsTip =
     !error && attemptsLeft < LOGIN_MAX_FAILS
       ? `<p class="hint">还能再试 ${attemptsLeft} 次，超过会被临时锁定。</p>`
       : '';
-  return `${pageHead('登录 · 证书登记')}
+  return `${pageHead('登录 · 证书后台')}
 ${brandBar('')}
 <main class="login-main">
   <form class="login-card" id="login" method="post" action="/cert/login" novalidate>
     <span class="mark" style="width:30px;height:30px;border-radius:8px;font-size:14px">SL</span>
-    <h2>登录证书登记</h2>
+    <h2>登录证书后台</h2>
     <p class="hint">上报记录只对管理员可见，登录状态保留 24 小时。</p>
+    <input type="hidden" name="next" value="${esc(target)}">
     ${error ? `<p class="err" role="alert">${esc(error)}${locked ? ` · <span id="cd">${lockedFor}</span> 秒后可再试` : ''}</p>` : ''}
     <div class="field">
       <label for="user">账号</label>
@@ -1119,13 +1152,13 @@ ${brandBar('')}
     fetch('/cert/login', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-fetch': '1' },
-      body: JSON.stringify({ user: user.value, password: pass.value })
+      body: JSON.stringify({ user: user.value, password: pass.value, next: ${JSON.stringify(target)} })
     })
       .then(function (r) { return r.json(); })
       .then(function (res) {
         if (res && res.code === 0) {
           gotxt.textContent = '进入';
-          location.replace('/cert');
+          location.replace(${JSON.stringify(target)});
           return;
         }
         throw res || {};
@@ -1155,7 +1188,112 @@ ${brandBar('')}
 }
 
 // ==========================================
-// 5.4 登记页（表格 + 树状图 + 详情抽屉）
+// 5.4 证书工具首页（签发 + 查验，都能在浏览器本地做完）
+// ==========================================
+/**
+ * 页面本身是公开的：签发用的父私钥只进浏览器内存，签名在本地算，
+ * 服务器一行证书和私钥都收不到，所以这两个功能不需要登录。
+ * 只有「证书后台」看的是 KV 里的上报记录，必须登录。
+ */
+function renderCertHome(meta) {
+  const right = meta.session
+    ? `<span class="session">会话剩余约 ${meta.hoursLeft} 小时</span>
+       <a class="ghost-btn" href="/cert/logout">退出登录</a>`
+    : '';
+  const adminTip = meta.adminReady
+    ? ''
+    : `<p class="hint" style="margin:-8px 0 20px">证书后台还没配置好：需要在 Cloudflare 里加上 CERT_ADMIN_PASSWORD（Secret）和 KV 绑定 CERTS，配好才能登录。</p>`;
+
+  return `${pageHead('证书工具 · SimpleLogin')}
+${brandBar(right)}
+<main class="wrap">
+  <h1>证书工具</h1>
+  <p class="sub">签发和查验都在你的浏览器里算完，父私钥和新生私钥都不经过服务器。只有「证书后台」要登录。</p>
+
+  <nav class="tabs" role="tablist" aria-label="证书工具">
+    <button type="button" role="tab" data-panel="issue" aria-selected="true">签发证书</button>
+    <button type="button" role="tab" data-panel="verify" aria-selected="false">查验证书</button>
+    <a role="tab" href="/cert/admin">证书后台</a>
+  </nav>
+  ${adminTip}
+
+  <section id="panel-issue" role="tabpanel" aria-label="签发证书">
+    <div class="grid2">
+      <div class="card">
+        <h2>父证书链</h2>
+        <p class="hint">把上级给你的 .lc 文件内容整段粘进来，或者直接选文件。</p>
+        <textarea id="parent-chain" rows="7" spellcheck="false" placeholder="第一行是绑定行（SimpleLogin-Bind…），后面是证书行，叶在前根在后"></textarea>
+        <div class="row">
+          <button type="button" class="ghost-btn" id="pick-parent">选择 .lc 文件</button>
+          <span class="session" id="parent-status">尚未加载父证书</span>
+        </div>
+      </div>
+      <div class="card">
+        <h2>父私钥</h2>
+        <p class="hint">.key 文件里那一行 base64。它只在当前页面内存里用来签名，刷新即消失，不会被上传或记录。</p>
+        <textarea id="parent-key" rows="3" spellcheck="false" placeholder="32 字节种子的 base64"></textarea>
+        <div class="row">
+          <button type="button" class="ghost-btn" id="pick-key">选择 .key 文件</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>签发信息</h2>
+      <p class="hint">等级只能往下签：根证书签顶级证书，顶级签 L3 / L2 / L1，L3 签 L2 / L1，L2 签 L1。</p>
+      <div class="form-grid">
+        <div class="form-cell">
+          <label for="issue-subject">被授权人</label>
+          <input id="issue-subject" type="text" placeholder="显示在客户端里的名字" spellcheck="false">
+        </div>
+        <div class="form-cell">
+          <label for="issue-level">授权等级</label>
+          <select id="issue-level"></select>
+          <span class="sub" id="level-hint">先加载父证书链，这里才会列出可签的等级</span>
+        </div>
+        <div class="form-cell">
+          <label for="issue-note">备注</label>
+          <input id="issue-note" type="text" placeholder="可留空，会写进证书里" spellcheck="false">
+        </div>
+        <div class="form-cell">
+          <label for="issue-days">有效期（天）</label>
+          <input id="issue-days" type="number" min="0" step="1" value="365">
+          <span class="sub">0 表示不设过期；超过父证书剩余有效期会自动收紧到父证书的到期时间</span>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn-primary" id="do-issue">签发证书</button>
+      </div>
+    </div>
+
+    <div id="issue-result" hidden></div>
+  </section>
+
+  <section id="panel-verify" role="tabpanel" aria-label="查验证书" hidden>
+    <div class="card">
+      <h2>要查验的证书链</h2>
+      <p class="hint">整段粘进来或选文件：会检查签名链、层级关系、有效期、防跳级绑定行，全部在浏览器里算。</p>
+      <textarea id="verify-chain" rows="8" spellcheck="false" placeholder="第一行是绑定行，后面是证书行"></textarea>
+      <div class="row">
+        <button type="button" class="ghost-btn" id="pick-verify">选择 .lc 文件</button>
+        <label class="check"><input type="checkbox" id="check-ban"> 同时查云端黑名单</label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn-primary" id="do-verify">校验</button>
+      </div>
+    </div>
+    <div id="verify-result"></div>
+  </section>
+</main>
+<script>${ED25519_SOURCE}</script>
+<script>${CERTLIB_SOURCE}</script>
+<script>${CERT_HOME_UI_JS}</script>
+</body>
+</html>`;
+}
+
+// ==========================================
+// 5.5 登记页（表格 + 树状图 + 详情抽屉）
 // ==========================================
 /**
  * 视觉按 Cloudflare 的路子：橙色主色、近黑正文、白底 + 极细描边、
@@ -1714,7 +1852,8 @@ window.__CERT_DATA__ = ${dataJson};
 })();
 </script>`;
 
-  const rightBar = `<span class="session">会话剩余约 ${esc(String(hoursLeft))} 小时</span>
+  const rightBar = `<a class="ghost-btn" href="/cert">返回证书工具</a>
+      <span class="session">会话剩余约 ${esc(String(hoursLeft))} 小时</span>
       <a class="ghost-btn" href="/cert/logout">退出登录</a>`;
 
   return `${pageHead('证书登记 · SimpleLogin')}
