@@ -687,10 +687,11 @@ pub mod gh {
         v.selection.bg_fill = p.select_bg;
 
         // 按下/激活态换成主题色，其他状态的底色和描边保持 egui 默认
+        // 只换按下态的底色；文字色必须留默认，egui 的 .strong() 文本取的就是
+        // widgets.active.fg_stroke，改了会让所有加粗标题变成白字
         v.widgets.active.bg_fill = p.primary;
         v.widgets.active.weak_bg_fill = p.primary;
         v.widgets.active.bg_stroke = Stroke::new(1.0, p.primary_deep);
-        v.widgets.active.fg_stroke = Stroke::new(1.0, p.on_primary);
         v
     }
 
