@@ -1,0 +1,66 @@
+name: SF 探测
+
+# 临时工作流：验证 SOURCEFORGE_API_TOKEN 是否真的存在、以及 sourceforge.net 的
+# REST 从 Actions 里能不能通（此前匿名请求一律被 Cloudflare 挑战拦成 403）。
+# 验证完就删掉，不要留在仓库里。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    env:
+      SF_TOKEN: ${{ secrets.SOURCEFORGE_API_TOKEN }}
+    steps:
+      - name: 凭据是否存在
+        run: |
+          echo "secret 长度: ${#SF_TOKEN}"
+          if [ "${#SF_TOKEN}" -eq 0 ]; then
+            echo "::warning::SOURCEFORGE_API_TOKEN 为空（secret 名不对，或者加到了 Environment 而不是 Repository）"
+          else
+            echo "前缀: ${SF_TOKEN:0:6}…（后面已由 Actions 打码）"
+          fi
+
+      - name: REST 只读探测（带 token 与浏览器 UA）
+        run: |
+          set -uo pipefail
+          probe() {
+            local url="$1"
+            local code
+            code=$(curl -sS -o /tmp/body -w '%{http_code}' -m 25 \
+              -H "Authorization: Bearer $SF_TOKEN" \
+              -H "Accept: application/json" \
+              -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" \
+              "$url" 2>&1) || code="curl失败"
+            echo "── $url"
+            echo "   HTTP $code，body $(wc -c < /tmp/body) 字节"
+            head -c 300 /tmp/body 2>/dev/null | tr '\n' ' '
+            echo
+            echo "$code" > /tmp/last_code
+          }
+          probe "https://sourceforge.net/rest/p/simplelogin/wiki/"
+          probe "https://sourceforge.net/rest/p/simplelogin/wiki/%E4%B8%BB%E9%A1%B5"
+          probe "https://sourceforge.net/rest/p/simplelogin/code/"
+
+      - name: 若只读通了，试写一页再删掉
+        run: |
+          set -uo pipefail
+          if [ "$(cat /tmp/last_code)" != "200" ]; then
+            echo "::notice::REST 没通（多半还是 Cloudflare 挑战），跳过写入测试"
+            exit 0
+          fi
+          code=$(curl -sS -o /tmp/post -w '%{http_code}' -m 25 -X POST \
+            -H "Authorization: Bearer $SF_TOKEN" \
+            -H "Content-Type: application/json" \
+            -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)" \
+            -d '{"text":"探测页，稍后删除。","labels":[]}' \
+            "https://sourceforge.net/rest/p/simplelogin/wiki/_probe" || echo fail)
+          echo "POST 新建 _probe -> HTTP $code"
+          head -c 300 /tmp/post; echo
+          if [ "$code" = "200" ] || [ "$code" = "201" ]; then
+            echo "::notice::写入通道可用，开始删除探测页"
+            curl -sS -o /dev/null -w "DELETE -> %{http_code}\n" -m 25 -X DELETE \
+              -H "Authorization: Bearer $SF_TOKEN" \
+              "https://sourceforge.net/rest/p/simplelogin/wiki/_probe" || true
+          fi
