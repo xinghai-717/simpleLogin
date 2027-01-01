@@ -44,6 +44,32 @@ jobs:
           cargo build --locked --bins 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
 
+      - name: 打包可运行的二进制
+        # 编过了才打包：给 issue #30 里愿意在真机上试的人一个能直接跑的东西。
+        # 没签名没公证，macOS 会拦，下载后要 `xattr -d com.apple.quarantine` 解隔离。
+        run: |
+          mkdir -p dist
+          cp target/debug/simple_login dist/simplelogin_macos_debug
+          chmod +x dist/simplelogin_macos_debug
+          hash=$(shasum -a 256 dist/simplelogin_macos_debug | cut -d' ' -f1)
+          size=$(stat -f%z dist/simplelogin_macos_debug)
+          {
+            echo "profile: debug"
+            echo "commit: ${{ github.sha }}"
+            echo "sha256: $hash  simplelogin_macos_debug  size=$size"
+            echo "说明: 未签名未公证，首次运行需执行 xattr -d com.apple.quarantine simplelogin_macos_debug"
+          } > dist/SHA256.txt
+          tar -czf simplelogin_macos_debug.tar.gz -C dist simplelogin_macos_debug SHA256.txt
+          cat dist/SHA256.txt
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: simplelogin-macos-debug
+          path: simplelogin_macos_debug.tar.gz
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: 存档编译日志
         if: always()
         uses: actions/upload-artifact@v4
