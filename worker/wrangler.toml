@@ -29,8 +29,8 @@ compatibility_date = "2026-12-01"
 # 名字随意（比如 simplelogin-certs），建完把这行的 ID 粘到下面 id 里，
 # 再去掉 [[kv_namespaces]] 这两行的注释，推一次 master 就会自动部署。
 #
-# 没绑定也不会炸：Worker 照常跑，只是 POST /cert/report 返回 503、
-# GET /cert 页面顶部提示「KV 还没绑定」。
-# [[kv_namespaces]]
-# binding = "CERTS"
-# id = "把面板上的命名空间 ID 粘到这里"
+# 已绑定（命名空间 simplelogin-certs，ID 见下方 id）。万一以后解绑也不会炸：
+# Worker 照常跑，只是 POST /cert/report 返回 503、GET /cert 页面顶部提示「KV 还没绑定」。
+[[kv_namespaces]]
+binding = "CERTS"
+id = "8310c3215faa4daf9e32185f4594b3e9"
