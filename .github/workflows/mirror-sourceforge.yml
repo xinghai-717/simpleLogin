@@ -1,0 +1,170 @@
+name: mirror-sourceforge
+
+# 把 GitHub 上的提交历史镜像到 SourceForge 的 git 仓库：
+#   ssh://<user>@git.code.sf.net/p/simplelogin/code
+# SourceForge 只认 SSH 公钥（bearer token 只能读 wiki/ticket/blog，写不了 git），
+# 所以要先在仓库 Secrets 里放 SOURCEFORGE_SSH_KEY，公钥加到 SF 账号。
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 强制推送（需要先在 SF 仓库 Admin → Force push 打开开关）
+        type: boolean
+        default: false
+      prune:
+        description: 删除 SF 上 GitHub 已不存在的分支（慎用，SF 独有分支会被清掉）
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mirror-sourceforge
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    env:
+      SF_HOST: git.code.sf.net
+      SF_PROJECT: simplelogin
+      SF_REPO: code
+      # SF 账号名与 GitHub 不同的话，加一个 SOURCEFORGE_USER secret 覆盖即可
+      SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai-717' }}
+    steps:
+      - name: 检查凭据
+        id: guard
+        run: |
+          if [ -z "${{ secrets.SOURCEFORGE_SSH_KEY }}" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice title=缺 SOURCEFORGE_SSH_KEY::把部署私钥加进 Settings → Secrets and variables → Actions，再跑一次这个工作流"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # 拉一份完整的裸镜像：分支、tag、全部历史，一条不少
+      - name: 从 GitHub 拉镜像
+        if: steps.guard.outputs.skip != 'true'
+        run: git clone --mirror "https://github.com/${{ github.repository }}.git" mirror.git
+
+      - name: 配置 SSH 并钉死主机指纹
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SF_KEY" > ~/.ssh/sf_deploy
+          chmod 600 ~/.ssh/sf_deploy
+          # 只打印公钥指纹（不是密钥本身），出问题时好核对 SF 上贴的是不是同一把
+          echo "本次部署公钥指纹：$(ssh-keygen -lf ~/.ssh/sf_deploy 2>&1)"
+
+          # 官方公布的 SHA256 指纹（sourceforge.net/p/forge/documentation/SSH Key Fingerprints）
+          expected() {
+            case "$1" in
+              ssh-ed25519) echo "vDwNztsrZFViJXWpUTSKGo8cF6n79iKAURNiK68n/yE" ;;
+              ssh-rsa) echo "3WhEqJaBPKb69eT5dfgYcPJTgqc9rq1Y9saZlXqkbWg" ;;
+              ecdsa-sha2-nistp256) echo "FeVkoYYBjuQzb5QVAgm3BkmeN5TTgL2qfmqz9tCPRL4" ;;
+              *) echo "" ;;
+            esac
+          }
+
+          : > ~/.ssh/known_hosts
+          pinned=0
+          while read -r line; do
+            [ -n "$line" ] || continue
+            type=$(printf '%s\n' "$line" | awk '{print $2}')
+            want=$(expected "$type")
+            [ -n "$want" ] || continue
+            got=$(printf '%s\n' "$line" | ssh-keygen -lf - | awk '{print $2}' | sed 's/^SHA256://')
+            if [ "$got" != "$want" ]; then
+              echo "::error::$SF_HOST 的 $type 主机密钥指纹不符：期望 $want，实际 $got"
+              exit 1
+            fi
+            printf '%s\n' "$line" >> ~/.ssh/known_hosts
+            pinned=$((pinned + 1))
+          done < <(ssh-keyscan -T 20 -t ed25519,rsa,ecdsa "$SF_HOST" 2>/dev/null)
+
+          if [ "$pinned" -eq 0 ]; then
+            echo "::error::没能从 $SF_HOST 取到主机密钥"
+            exit 1
+          fi
+          echo "已钉住 $pinned 条主机密钥"
+
+          # BatchMode + 只走公钥：没配好时干净地报 Permission denied，不要卡在密码提示上
+          git config --global core.sshCommand \
+            "ssh -i ~/.ssh/sf_deploy -o IdentitiesOnly=yes -o BatchMode=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o ConnectTimeout=20"
+
+      - name: 预检与推送
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          FORCE: ${{ inputs.force }}
+          PRUNE: ${{ inputs.prune }}
+        run: |
+          set -euo pipefail
+          URL="ssh://$SF_USER@$SF_HOST/p/$SF_PROJECT/$SF_REPO"
+
+          # 先探一下：认证不通 / 仓库不存在，都在这里给出人话提示
+          if ! out=$(git ls-remote "$URL" 2>&1); then
+            echo "$out"
+            case "$out" in
+              *"Permission denied"*|*"Too many authentication failures"*)
+                echo "::error::SSH 认证失败：公钥没加到 SourceForge（sourceforge.net/auth/shell_services），或 SF_USER 不对($SF_USER)" ;;
+              *"not found"*|*"Not Found"*|*"does not appear to be"*)
+                echo "::error::找不到 git 仓库 $SF_PROJECT/$SF_REPO：项目里要 Add New → Git，Url Path 填 code" ;;
+              *)
+                echo "::error::连不上 git.code.sf.net，看上面的原始输出" ;;
+            esac
+            exit 1
+          fi
+
+          before=$(printf '%s\n' "$out" | grep -c 'refs/' || true)
+          echo "SF 现有 $before 个 ref"
+
+          cd mirror.git
+          args=(push)
+          [ "${FORCE:-false}" = "true" ] && args+=(--force)
+          [ "${PRUNE:-false}" = "true" ] && args+=(--prune)
+          # 只推分支和 tag：heads/tags 是镜像的全部内容，refs/pull 之类不往 SF 带
+          git "${args[@]}" "$URL" 'refs/heads/*:refs/heads/*' 'refs/tags/*:refs/tags/*' | tail -20
+
+          after=$(git ls-remote "$URL" | grep -c 'refs/' || true)
+          echo "SF 现在 $after 个 ref"
+
+      - name: 对比两边是否一致
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          URL="ssh://$SF_USER@$SF_HOST/p/$SF_PROJECT/$SF_REPO"
+          cd mirror.git
+          gh_master=$(git rev-parse refs/heads/master)
+          sf_refs=$(git ls-remote "$URL")
+          sf_master=$(printf '%s\n' "$sf_refs" | awk '$2=="refs/heads/master"{print $1}')
+          gh_heads=$(git for-each-ref --format='%(refname)' refs/heads | wc -l)
+          sf_heads=$(printf '%s\n' "$sf_refs" | grep -c 'refs/heads/' || true)
+          gh_tags=$(git for-each-ref --format='%(refname)' refs/tags | grep -vc '\^{}' || true)
+          sf_tags=$(printf '%s\n' "$sf_refs" | grep 'refs/tags/' | grep -vc '\^{}' || true)
+
+          echo "| 项目 | GitHub | SourceForge |"
+          echo "| --- | --- | --- |"
+          echo "| master | $gh_master | $sf_master |"
+          echo "| 分支数 | $gh_heads | $sf_heads |"
+          echo "| tag 数 | $gh_tags | $sf_tags |"
+
+          # SF 上多出来的分支只做提醒，不擅自删（要清就手动跑 prune）
+          extra=$(comm -13 <(git for-each-ref --format='%(refname)' refs/heads | sort) \
+                           <(printf '%s\n' "$sf_refs" | awk '$2 ~ /^refs\/heads\//{print $2}' | sort) || true)
+          if [ -n "$extra" ]; then
+            echo "::warning::SF 上有 GitHub 没有的分支（未删除）：$(echo "$extra" | tr '\n' ' ')"
+          fi
+
+          if [ "$gh_master" != "$sf_master" ]; then
+            echo "::error::master 不一致：GitHub $gh_master ≠ SF $sf_master"
+            echo "历史被改写过的话，去 SF 仓库 Admin → Force push 打开开关，再手动跑一次并勾 force"
+            exit 1
+          fi
+          echo "镜像一致，master 提交 $gh_master"

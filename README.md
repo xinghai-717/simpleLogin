@@ -249,6 +249,24 @@ keys/          公钥（私钥本地保留）
 
 开关在仓库 Settings → Pages，Source 选 GitHub Actions；工作流是 `.github/workflows/pages.yml`。
 
+## 代码镜像
+
+master 的每一次提交（以及 `v*` tag）都会顺带镜像到 SourceForge 的 git 仓库，作为第三方备份：
+
+```
+git clone https://git.code.sf.net/p/simplelogin/code   # 只读
+git clone ssh://<你的 SF 用户名>@git.code.sf.net/p/simplelogin/code   # 有写权限时
+```
+
+⚠️ 这是只读镜像，**PR、issue、发布都仍然在 GitHub 上**，不要往 SourceForge 推提交，下次镜像会被覆盖。
+
+工作流 `.github/workflows/mirror-sourceforge.yml`：`git clone --mirror` 拉全量历史 → 按 SourceForge 官方公布的
+主机密钥指纹钉死 `known_hosts` → `git push` 推 heads/tags → 核对两边 `master` 提交与分支/tag 数量。
+默认不强推、不删分支（SF 上多出来的分支只报警告），需要时手动 `workflow_dispatch` 勾 `force` / `prune`。
+
+凭据：仓库 Secrets 里放 `SOURCEFORGE_SSH_KEY`（部署私钥，公钥贴到 <https://sourceforge.net/auth/shell_services>）；
+SF 用户名与 GitHub 不同时再加 `SOURCEFORGE_USER`，否则默认 `xinghai-717`。没有这个 secret 时工作流只发一条提示就跳过。
+
 ## 许可
 
 GPL-3.0，见 [LICENSE](LICENSE)。
