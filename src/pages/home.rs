@@ -158,7 +158,7 @@ impl HomePage {
                 ui.spinner();
                 match auto_login_state {
                     AutoLoginState::Reconnecting => {
-                        ui.colored_label(egui::Color32::YELLOW, "网络已断开，正在后台重连...");
+                        ui.colored_label(crate::theme::gh::colors(ui.ctx()).warn, "网络已断开，正在后台重连...");
                     }
                     _ => {
                         ui.label("正在请求中...");
@@ -479,7 +479,7 @@ impl HomePage {
                     }
                     None => {
                         ui.colored_label(
-                            egui::Color32::from_rgb(230, 180, 60),
+                            crate::theme::gh::colors(ui.ctx()).warn,
                             "验证码图片加载失败，点“换一张”重试",
                         );
                     }
@@ -496,7 +496,7 @@ impl HomePage {
                 }
 
                 if let Some(hint) = &self.captcha_hint {
-                    ui.colored_label(egui::Color32::from_rgb(230, 90, 90), hint.as_str());
+                    ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, hint.as_str());
                 }
 
                 ui.add_space(6.0);

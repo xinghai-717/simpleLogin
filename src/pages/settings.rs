@@ -428,7 +428,7 @@ impl SettingsPage {
                     // 授权登录没有「当前账户」，删除入口同样收起来
                     if !admin.license_session() {
                         let label = egui::RichText::new("删除账户")
-                            .color(egui::Color32::from_rgb(214, 69, 65));
+                            .color(crate::theme::gh::colors(ui.ctx()).danger);
                         if ui
                             .add(egui::Button::new(label))
                             .on_hover_text("只删当前登录的这个管理员账户")
@@ -565,7 +565,7 @@ impl SettingsPage {
             ui.label(
                 egui::RichText::new("警告:此认证链接仅限于本次网络连接和本台设备，切勿用于其他设备!!!")
                     .small()
-                    .color(egui::Color32::from_rgb(214, 122, 22)),
+                    .color(crate::theme::gh::colors(ui.ctx()).warn),
             );
         });
     }
@@ -593,7 +593,7 @@ impl SettingsPage {
         ui.horizontal(|ui| {
             ui.label("运行模式:");
             let color = if debug {
-                egui::Color32::from_rgb(243, 156, 18)
+                crate::theme::gh::colors(ui.ctx()).warn
             } else {
                 ui.visuals().weak_text_color()
             };
@@ -732,7 +732,7 @@ impl SettingsPage {
             ui.label(
                 egui::RichText::new("调试模式已开启：日志页会显示 DEBUG 记录")
                     .small()
-                    .color(egui::Color32::from_rgb(243, 156, 18)),
+                    .color(crate::theme::gh::colors(ui.ctx()).warn),
             );
         }
 
@@ -763,7 +763,7 @@ impl SettingsPage {
                         ui.label(
                             egui::RichText::new(claims.level_label())
                                 .strong()
-                                .color(egui::Color32::from_rgb(52, 152, 219)),
+                                .color(crate::theme::gh::colors(ui.ctx()).link),
                         );
                         ui.end_row();
 
@@ -806,20 +806,20 @@ impl SettingsPage {
             LicenseState::Expired(claims) => {
                 let exp = claims.exp.map(license::format_time).unwrap_or_default();
                 ui.colored_label(
-                    egui::Color32::from_rgb(231, 76, 60),
+                    crate::theme::gh::colors(ui.ctx()).danger,
                     format!("授权已于 {exp} 到期，调试模式已失效"),
                 );
             }
             LicenseState::Invalid(reason) => {
                 ui.colored_label(
-                    egui::Color32::from_rgb(231, 76, 60),
+                    crate::theme::gh::colors(ui.ctx()).danger,
                     format!("授权文件无效: {reason}"),
                 );
             }
         }
 
         if let Some(err) = &self.import_error {
-            ui.colored_label(egui::Color32::from_rgb(231, 76, 60), err);
+            ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
         }
         if let Some(note) = &self.ban_note {
             ui.label(egui::RichText::new(note).small().weak());
@@ -1030,8 +1030,8 @@ fn theme_label(t: AppTheme) -> &'static str {
         AppTheme::Dark => "暗色",
     }
 }
-const CHAIN_ACCENT: egui::Color32 = egui::Color32::from_rgb(52, 152, 219);
-const CHAIN_BANNED: egui::Color32 = egui::Color32::from_rgb(170, 40, 40);
+const CHAIN_ACCENT: egui::Color32 = crate::theme::gh::colors(ui.ctx()).link;
+const CHAIN_BANNED: egui::Color32 = egui::Color32::from_rgb(0xcf, 0x22, 0x2e);
 
 /// 「证书链」折叠：根在上逐级挂下来。
 ///

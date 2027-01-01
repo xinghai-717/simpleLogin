@@ -10,12 +10,12 @@ pub enum ToastLevel {
 }
 
 impl ToastLevel {
-    fn color(&self) -> Color32 {
+    fn color(&self, p: &crate::theme::gh::Palette) -> Color32 {
         match self {
-            ToastLevel::Info => Color32::from_rgb(52, 152, 219),
-            ToastLevel::Success => Color32::from_rgb(46, 204, 113),
-            ToastLevel::Warning => Color32::from_rgb(243, 156, 18),
-            ToastLevel::Error => Color32::from_rgb(231, 76, 60),
+            ToastLevel::Info => p.link,
+            ToastLevel::Success => p.success,
+            ToastLevel::Warning => p.warn,
+            ToastLevel::Error => p.danger,
         }
     }
 }
@@ -121,7 +121,8 @@ impl ToastManager {
                 t_enter.clamp(0.0, 1.0)
             };
 
-            let level_color = toast.level.color();
+            let palette = crate::theme::gh::colors(ctx);
+            let level_color = toast.level.color(&palette);
             let area_id = Id::new(("toast_area", toast.id));
 
             // 精确测量文本宽度
@@ -143,13 +144,8 @@ impl ToastManager {
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(current_offset_x, current_y_offset))
                 .constrain(false)
                 .show(ctx, |ui| {
-                    let is_dark = ui.visuals().dark_mode;
-                    let bg_color = if is_dark {
-                        Color32::from_rgb(45, 45, 48).gamma_multiply(opacity)
-                    } else {
-                        Color32::from_rgb(255, 255, 255).gamma_multiply(opacity)
-                    };
-                    let text_color = if is_dark { Color32::WHITE } else { Color32::BLACK }.gamma_multiply(opacity);
+                    let bg_color = palette.canvas.gamma_multiply(opacity);
+                    let text_color = palette.ink.gamma_multiply(opacity);
 
                     let frame = egui::Frame::default()
                         .fill(bg_color)

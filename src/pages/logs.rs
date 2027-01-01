@@ -48,7 +48,7 @@ impl LogPage {
         });
 
         if let Some(err) = &self.open_error {
-            ui.colored_label(Color32::from_rgb(231, 76, 60), err);
+            ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
         }
 
         // 取出快照，避免渲染期间一直持锁
@@ -142,7 +142,7 @@ fn draw_line(
             0.0,
             TextFormat {
                 font_id: font_id.clone(),
-                color: Color32::from_rgb(127, 140, 141),
+                color: crate::theme::gh::colors(ui.ctx()).ink_muted,
                 line_height: Some(line_height),
                 ..Default::default()
             },

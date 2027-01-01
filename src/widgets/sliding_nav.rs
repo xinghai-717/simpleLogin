@@ -92,7 +92,7 @@ where
     ui.painter().rect_filled(
         indicator_rect,
         4.0,
-        egui::Color32::from_rgba_unmultiplied(100, 150, 255, 80),
+        crate::theme::gh::colors(ui.ctx()).select_bg,
     );
 
     blocked

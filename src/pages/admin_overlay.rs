@@ -110,7 +110,7 @@ fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
         // 报错里也会带上那句确认文字，一样不许选中复制
         ui.add(
             egui::Label::new(
-                egui::RichText::new(err.as_str()).color(egui::Color32::from_rgb(214, 69, 65)),
+                egui::RichText::new(err.as_str()).color(crate::theme::gh::colors(ui.ctx()).danger),
             )
             .selectable(false),
         );
@@ -118,7 +118,7 @@ fn delete_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
     ui.add_space(12.0);
     ui.horizontal(|ui| {
-        let label = egui::RichText::new("删除").color(egui::Color32::from_rgb(214, 69, 65));
+        let label = egui::RichText::new("删除").color(crate::theme::gh::colors(ui.ctx()).danger);
         if ui.add_sized([90.0, 28.0], egui::Button::new(label)).clicked() {
             admin.delete_submit(toast);
         }
@@ -165,7 +165,7 @@ fn login(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
 
     if let Some(err) = &admin.login.error {
         ui.add_space(4.0);
-        ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
         // 密码错了才需要这条出路，用户名打错这种自己改就行
         if err.contains("用户名或密码错误") {
             ui.label(
@@ -261,7 +261,7 @@ fn register(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager)
 
     if let Some(err) = &admin.register.error {
         ui.add_space(4.0);
-        ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
     }
 
     ui.add_space(14.0);
@@ -336,7 +336,7 @@ fn change_form(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManag
 
     if let Some(err) = &admin.change.error {
         ui.add_space(4.0);
-        ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+        ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
     }
 
     ui.add_space(12.0);
@@ -426,7 +426,7 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
 
         if let Some(err) = &admin.manage_edit.error {
             ui.add_space(6.0);
-            ui.colored_label(egui::Color32::from_rgb(214, 69, 65), err);
+            ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, err);
         }
 
         ui.add_space(12.0);
@@ -498,7 +498,7 @@ fn manage(ui: &mut egui::Ui, admin: &mut AdminState, toast: &mut ToastManager) {
         if ui.add_sized([90.0, 28.0], egui::Button::new("更改")).clicked() {
             admin.open_manage_edit(toast);
         }
-        let label = egui::RichText::new("删除").color(egui::Color32::from_rgb(214, 69, 65));
+        let label = egui::RichText::new("删除").color(crate::theme::gh::colors(ui.ctx()).danger);
         if ui.add_sized([90.0, 28.0], egui::Button::new(label)).clicked() {
             admin.open_delete(Some(current.as_str()));
         }
@@ -589,9 +589,9 @@ fn strength_meter(ui: &mut egui::Ui, password: &str) {
         let seg_w = (rect.width() - gap * 2.0) / 3.0;
         let empty = ui.visuals().widgets.inactive.bg_fill;
         let color = match strength {
-            Strength::Weak => egui::Color32::from_rgb(214, 69, 65),
-            Strength::Medium => egui::Color32::from_rgb(230, 168, 40),
-            Strength::Strong => egui::Color32::from_rgb(60, 160, 90),
+            Strength::Weak => crate::theme::gh::colors(ui.ctx()).danger,
+            Strength::Medium => crate::theme::gh::colors(ui.ctx()).warn,
+            Strength::Strong => crate::theme::gh::colors(ui.ctx()).success,
         };
         for i in 0..3 {
             let mut seg = egui::Rect::from_min_size(

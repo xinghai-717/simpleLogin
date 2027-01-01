@@ -321,7 +321,7 @@ impl AboutPage {
 
             }
             UpdateState::ReadyToRestart => {
-                ui.colored_label(egui::Color32::GREEN, "更新已下载完成！");
+                ui.colored_label(crate::theme::gh::colors(ui.ctx()).success, "更新已下载完成！");
                 ui.add_space(10.0);
 
                 // 区分自动模式与手动模式
@@ -359,7 +359,7 @@ impl AboutPage {
             }
             UpdateState::Available { version } => {
                 ui.colored_label(
-                    egui::Color32::from_rgb(230, 126, 34),
+                    crate::theme::gh::colors(ui.ctx()).warn,
                     format!("发现新版本 v{version}"),
                 );
                 ui.label(
@@ -374,7 +374,7 @@ impl AboutPage {
                 }
             }
             UpdateState::Error(e) => {
-                ui.colored_label(egui::Color32::RED, format!("更新失败: {}", e));
+                ui.colored_label(crate::theme::gh::colors(ui.ctx()).danger, format!("更新失败: {}", e));
                 if ui.button("重试").clicked() {
                     update_manager.state = UpdateState::Idle;
                 }
