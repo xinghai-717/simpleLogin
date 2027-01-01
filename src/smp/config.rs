@@ -23,7 +23,7 @@ pub struct SmpConfig {
     /// 探针失灵时直接用它登录。
     #[serde(default)]
     pub auth_url: Option<String>,
-    /// 上次成功检查更新的 Unix 时间戳（秒）。失败不写，用来控制「每天检查一次」。
+    /// 上次成功检查更新的 Unix 时间戳（秒）。失败不写，配合 update_interval_minutes 控制检查节奏。
     #[serde(default)]
     pub last_update_check: Option<u64>,
     pub auto_login: bool,
@@ -45,6 +45,10 @@ pub struct SmpConfig {
     /// 只有 L3-Owner 授权能改这个开关，改不动的环境按默认 true 走。
     #[serde(default = "default_true")]
     pub auto_update: bool,
+    /// 检查更新的间隔（分钟）。默认 10 分钟：既不会离线太久才发现新版本，
+    /// 也不会把带宽浪费在频繁请求上。范围 1~1440，只有 L3-Owner 能改。
+    #[serde(default = "default_update_interval_minutes")]
+    pub update_interval_minutes: u64,
     /// 局域网更新源（PCL 风格清单地址）。填了就在检查更新时优先问它，
     /// 不通再回落到云端；留空表示只用云端。
     #[serde(default = "default_lan_update_url")]
@@ -58,6 +62,16 @@ pub struct SmpConfig {
 fn default_true() -> bool {
     true
 }
+
+/// 默认每 10 分钟检查一次更新（issue #34 的诉求：太快费带宽，太慢一直更新不上）
+fn default_update_interval_minutes() -> u64 {
+    DEFAULT_UPDATE_INTERVAL_MINUTES
+}
+
+/// 检查更新间隔的默认值与取值范围（分钟）
+pub const DEFAULT_UPDATE_INTERVAL_MINUTES: u64 = 10;
+pub const MIN_UPDATE_INTERVAL_MINUTES: u64 = 1;
+pub const MAX_UPDATE_INTERVAL_MINUTES: u64 = 1440;
 
 /// 局域网镜像的默认清单地址（`tools/lan-update-server.py` 默认监听 8080）
 ///
@@ -86,6 +100,7 @@ impl Default for SmpConfig {
             minimize_on_autostart: true,
             minimize_to_tray: false,
             auto_update: true,
+            update_interval_minutes: DEFAULT_UPDATE_INTERVAL_MINUTES,
             lan_update_url: default_lan_update_url(),
             debug_mode: None,
         }

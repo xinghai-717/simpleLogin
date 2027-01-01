@@ -114,6 +114,23 @@ pub fn fetch() -> Result<BanList, String> {
     Ok(list)
 }
 
+/// 启动时在后台同步一次云端黑名单（issue #32）
+///
+/// 界面不等它：启动先用本地缓存判断，同步结果通过 channel 回给界面，
+/// 拿到后重新判断当前授权是否已被拉黑。拉取失败只记日志，继续用缓存。
+pub fn sync_in_background() -> std::sync::mpsc::Receiver<Result<BanList, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = fetch();
+        match &result {
+            Ok(list) => tracing::info!("启动同步云端黑名单完成，共 {} 条", list.entries.len()),
+            Err(e) => tracing::warn!("启动同步云端黑名单失败，继续用本地缓存：{e}"),
+        }
+        let _ = tx.send(result);
+    });
+    rx
+}
+
 /// 导入前检查整条链
 ///
 /// `chain` 是叶在前、根在后的证书链；老格式（v1）没有链，直接算干净。

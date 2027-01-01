@@ -12,6 +12,7 @@ pub use client::{
 
 pub use config::{
     SmpConfig, load_config, save_config, DEFAULT_LAN_UPDATE_URL,
+    DEFAULT_UPDATE_INTERVAL_MINUTES, MIN_UPDATE_INTERVAL_MINUTES, MAX_UPDATE_INTERVAL_MINUTES,
 };
 
 pub use credential::{

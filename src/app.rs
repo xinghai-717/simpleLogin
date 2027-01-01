@@ -109,6 +109,8 @@ pub struct MyApp {
     last_env_check: Option<Instant>,
     /// 后台线程回报环境检测结果
     env_rx: Option<std::sync::mpsc::Receiver<bool>>,
+    /// 启动时后台同步云端黑名单的结果通道
+    ban_rx: Option<std::sync::mpsc::Receiver<Result<simple_login::certchain::BanList, String>>>,
 }
 
 /// 环境检测的重测间隔：网络切换后最多要等这么久才恢复
@@ -303,10 +305,40 @@ impl MyApp {
             env_checked: false,
             last_env_check: None,
             env_rx: None,
+            ban_rx: Some(simple_login::banlist::sync_in_background()),
         }
     }
 
-    /// 记一次“检查成功”，24 小时内不再重复检查
+    /// 收启动时那次黑名单同步的结果：
+    /// 成功了就重新判断授权是否被拉黑，命中的话立刻按未授权处理并提示；
+    /// 还没回来就把通道放回去，下一帧再看。
+    fn poll_ban_sync(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.ban_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(list)) => {
+                tracing::info!("云端黑名单已同步，共 {} 条", list.entries.len());
+                if let Some(msg) = self.settings.refresh_after_ban_sync() {
+                    // 拉到新黑名单才发现被拉黑：授权立刻失效，调试模式一起收掉
+                    simple_login::mode::set_licensed(false);
+                    simple_login::mode::set_owner(false);
+                    simple_login::mode::set_debug(false);
+                    tracing::warn!("启动同步发现授权已被拉黑：{msg}");
+                    self.toast_manager.push(ToastLevel::Error, msg);
+                }
+            }
+            Ok(Err(e)) => tracing::warn!("启动黑名单同步失败，继续用本地缓存：{e}"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // 4 秒超时的网络请求，别让界面等，先放回去
+                self.ban_rx = Some(rx);
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
+    }
+
+    /// 记一次“检查成功”，按配置的间隔不再重复检查
     fn mark_update_checked(&mut self) {
         self.smp_config.last_update_check = Some(unix_now());
         self.update_retry_at = None;
@@ -577,7 +609,9 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 更新检查：每天一次，只有“检查成功”才刷新时间戳。
+        self.poll_ban_sync(ctx);
+
+        // 更新检查：按设置里的间隔（默认 10 分钟），只有“检查成功”才刷新时间戳。
         // 离线或请求失败时不动时间戳，等下次在线、过了退避时间再补。
         if is_online
             && self.update_manager.state == UpdateState::Idle
@@ -586,17 +620,27 @@ impl eframe::App for MyApp {
                 .map_or(true, |t| t.elapsed() >= Duration::from_secs(600))
         {
             let now = unix_now();
+            // 间隔来自设置页（1~1440 分钟），越界值当默认值处理，别让配置手改成 0 就把端点刷爆
+            let interval_minutes = self
+                .smp_config
+                .update_interval_minutes
+                .clamp(
+                    simple_login::smp::MIN_UPDATE_INTERVAL_MINUTES,
+                    simple_login::smp::MAX_UPDATE_INTERVAL_MINUTES,
+                );
+            let interval_secs = interval_minutes * 60;
             let due = match self.smp_config.last_update_check {
-                Some(last) => now.saturating_sub(last) >= 24 * 3600,
+                Some(last) => now.saturating_sub(last) >= interval_secs,
                 None => true,
             };
             if due {
                 tracing::info!(
-                    "距上次成功检查更新 {} 小时，开始检查",
+                    "距上次成功检查更新 {} 分钟（间隔 {} 分钟），开始检查",
                     self.smp_config
                         .last_update_check
-                        .map(|t| now.saturating_sub(t) / 3600)
-                        .unwrap_or(999)
+                        .map(|t| now.saturating_sub(t) / 60)
+                        .unwrap_or(0),
+                    interval_minutes
                 );
                 self.update_manager.start_check(self.smp_config.auto_update, true);
             }

@@ -69,6 +69,8 @@ pub struct SettingsPage {
     auth_url_text: String,
     /// 自动更新开关（要 L3 授权才能改）
     auto_update: bool,
+    /// 检查更新间隔（分钟），跟着自动更新一起归 L3 管
+    update_interval_minutes: u64,
     /// 局域网更新源输入缓冲，失焦时落盘
     lan_update_url: String,
     /// 授权信息里「证书链」是否展开，默认收起
@@ -105,6 +107,12 @@ impl SettingsPage {
             advanced_open: false,
             auth_url_text: config.auth_url.clone().unwrap_or_default(),
             auto_update: config.auto_update,
+            update_interval_minutes: config
+                .update_interval_minutes
+                .clamp(
+                    simple_login::smp::MIN_UPDATE_INTERVAL_MINUTES,
+                    simple_login::smp::MAX_UPDATE_INTERVAL_MINUTES,
+                ),
             lan_update_url: config.lan_update_url.clone(),
             chain_open: false,
             chain_anim: ExpandAnim::default(),
@@ -112,6 +120,28 @@ impl SettingsPage {
             ban: simple_login::banlist::cached_any(),
         }
     }
+    /// 启动时云端黑名单同步完成后调用：重新判断当前授权有没有被拉黑。
+    /// 返回被拉黑的说明（没命中就返回 None），调用方负责立刻按未授权处理。
+    pub fn refresh_after_ban_sync(&mut self) -> Option<String> {
+        self.ban = simple_login::banlist::cached_any();
+        let state = license::load();
+        let mut banned = None;
+        self.license = match state {
+            state @ (LicenseState::Valid(_) | LicenseState::Expired(_)) => {
+                match state.chain().and_then(simple_login::banlist::cached_hit) {
+                    Some((subject, reason, by_parent)) => {
+                        let msg = simple_login::banlist::banned_message(&subject, &reason, by_parent);
+                        banned = Some(msg.clone());
+                        LicenseState::Invalid(msg)
+                    }
+                    None => state,
+                }
+            }
+            other => other,
+        };
+        banned
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -639,9 +669,60 @@ impl SettingsPage {
                 }
             }
         }
+        // 自动更新的子选项：检查更新间隔（分钟）。关掉自动更新也还能检查，
+        // 只是发现新版本时仅提示，所以这里只看授权，不看 auto_update 开关
+        let mut interval = self.update_interval_minutes;
+        ui.horizontal_centered(|ui| {
+            ui.add_space(22.0);
+            ui.label("检查更新间隔");
+            let resp = ui
+                .add_enabled(
+                    is_l3,
+                    egui::DragValue::new(&mut interval)
+                        .range(
+                            simple_login::smp::MIN_UPDATE_INTERVAL_MINUTES
+                                ..=simple_login::smp::MAX_UPDATE_INTERVAL_MINUTES,
+                        )
+                        .speed(1.0)
+                        .suffix(" 分钟"),
+                )
+                .on_hover_text("多久检查一次新版本：1~1440 分钟。离线时不计数，网络恢复后按这个间隔补检查");
+            if resp.changed() {
+                let value = interval.clamp(
+                    simple_login::smp::MIN_UPDATE_INTERVAL_MINUTES,
+                    simple_login::smp::MAX_UPDATE_INTERVAL_MINUTES,
+                );
+                self.update_interval_minutes = value;
+                smp_config.update_interval_minutes = value;
+                match save_config(smp_config) {
+                    Ok(_) => {
+                        tracing::info!("检查更新间隔已改为 {} 分钟", value);
+                        toast_manager.push(
+                            ToastLevel::Success,
+                            format!("已改为每 {value} 分钟检查一次"),
+                        );
+                    }
+                    Err(e) => {
+                        error!("检查更新间隔保存失败: {}", e);
+                        self.update_interval_minutes = smp_config.update_interval_minutes;
+                        toast_manager.push(ToastLevel::Error, "保存设置失败");
+                    }
+                }
+            }
+        });
+        ui.label(
+            egui::RichText::new(format!(
+                "范围 1-{} 分钟，默认 {} 分钟。只在能联网时检查，失败后最多等 10 分钟再试",
+                simple_login::smp::MAX_UPDATE_INTERVAL_MINUTES,
+                simple_login::smp::DEFAULT_UPDATE_INTERVAL_MINUTES
+            ))
+            .small()
+            .weak(),
+        );
+
         if !is_l3 {
             ui.label(
-                egui::RichText::new("自动更新需要 L3-Owner 授权才能修改：导入上级授权后可调")
+                egui::RichText::new("自动更新与检查间隔需要 L3-Owner 授权才能修改：导入上级授权后可调")
                     .small()
                     .weak(),
             );
