@@ -4,6 +4,8 @@
 //! 免得为了一个公告页又长出一套新的视觉。
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use eframe::egui;
 
 use simple_login::notice::{self, Board, Level, Notice};
@@ -11,6 +13,22 @@ use simple_login::smp::{save_config, SmpConfig};
 
 use crate::theme::gh;
 use crate::widgets::{ToastLevel, ToastManager};
+
+/// 弹窗拆成独立系统窗口后的共享状态。
+/// 和「关于」页里更新公告窗口同一套做法：用 deferred viewport，
+/// 窗口能拖出主窗口放到 screen 任意位置、能改大小，viewport 要 'static，
+/// 所以里面碰不到 NoticePage，只能把要用的东西装进 Arc。
+struct PopupWindow {
+    /// 窗口被点了关闭后置 false，下一帧就不再往 egui 里注册
+    open: Arc<AtomicBool>,
+    /// 点了「我知道了」，主线程据此记已读
+    acked: Arc<AtomicBool>,
+    /// 开窗时定下的公告快照，之后用户跑去公告页标已读也不会突然变空
+    items: Arc<Mutex<Vec<Notice>>>,
+    /// 快照里那些公告的 id，关窗时按这个记已读
+    ids: Vec<String>,
+    cache: Arc<Mutex<egui_commonmark::CommonMarkCache>>,
+}
 
 pub struct NoticePage {
     /// 当前展示的公告：启动时先塞缓存，拉到新的再换
@@ -23,11 +41,8 @@ pub struct NoticePage {
     error: Option<String>,
     /// 这一轮启动已经提醒过了（弹过窗或者发过 toast），不再重复
     notified: bool,
-    /// 启动提醒要弹的那几条公告 id，开窗时定下快照，
-    /// 之后就算用户跑去公告页把内容标成已读，弹窗也不会突然变空
-    popup_ids: Vec<String>,
-    /// 弹窗开着没有
-    popup_open: bool,
+    /// 启动提醒的独立窗口，None 表示没开
+    popup: Option<PopupWindow>,
     /// 用户手动折起来的公告 id（默认都是展开的）
     closed: HashSet<String>,
     /// Markdown 渲染缓存，页面和弹窗共用
@@ -53,8 +68,7 @@ impl NoticePage {
             rx: None,
             error: None,
             notified: false,
-            popup_ids: Vec::new(),
-            popup_open: false,
+            popup: None,
             closed: HashSet::new(),
             cache: egui_commonmark::CommonMarkCache::default(),
         }
@@ -127,13 +141,13 @@ impl NoticePage {
         let count = unread.len();
 
         if config.notice_popup && unread.iter().any(|n| n.popup) {
-            self.popup_ids = unread
+            let items: Vec<Notice> = unread
                 .iter()
                 .filter(|n| n.popup)
-                .map(|n| n.id.clone())
+                .map(|n| (*n).clone())
                 .collect();
-            self.popup_open = true;
-            tracing::info!("本次启动有新公告 {} 条，已弹出提示", self.popup_ids.len());
+            tracing::info!("本次启动有新公告 {} 条，已弹出提示", items.len());
+            self.open_popup(items);
         } else {
             tracing::info!("有 {count} 条未读公告（弹窗已在设置里关掉）");
             toast.push(
@@ -143,78 +157,107 @@ impl NoticePage {
         }
     }
 
-    /// 启动提醒弹窗。放在每帧最后画，切页面也跑不掉
+    /// 开一个独立提醒窗口（和「更新公告」窗口同一套：能拖出去、能改大小）
+    fn open_popup(&mut self, items: Vec<Notice>) {
+        let ids = items.iter().map(|n| n.id.clone()).collect();
+        self.popup = Some(PopupWindow {
+            open: Arc::new(AtomicBool::new(true)),
+            acked: Arc::new(AtomicBool::new(false)),
+            items: Arc::new(Mutex::new(items)),
+            ids,
+            cache: Arc::new(Mutex::new(egui_commonmark::CommonMarkCache::default())),
+        });
+    }
+
+    /// 启动提醒窗口。放在每帧最后画，切页面也跑不掉
     pub fn render_popup(
         &mut self,
         ctx: &egui::Context,
         config: &mut SmpConfig,
         _toast: &mut ToastManager,
     ) {
-        if !self.popup_open {
-            return;
-        }
-
-        // 先按开窗时定下的 id 取快照，别在渲染过程中回头碰 self.board / config
-        let items: Vec<Notice> = match &self.board {
-            Some(board) => self
-                .popup_ids
-                .iter()
-                .filter_map(|id| board.notices.iter().find(|n| &n.id == id).cloned())
-                .collect(),
-            None => Vec::new(),
+        // 上一帧窗口里点了关闭或者「我知道了」：记已读、摘掉窗口，下一帧就不再注册
+        let finished = match self.popup.as_ref() {
+            Some(win) => win.acked.load(Ordering::Relaxed) || !win.open.load(Ordering::Relaxed),
+            None => false,
         };
-        if items.is_empty() {
-            self.popup_open = false;
-            return;
-        }
-
-        let mut open = true;
-        let mut dismiss = false;
-        {
-            let cache = &mut self.cache;
-            egui::Window::new("公告")
-                .id(egui::Id::new("simplelogin_notice_popup"))
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .collapsible(false)
-                .resizable(true)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.set_width(470.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(400.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for (idx, item) in items.iter().enumerate() {
-                                if idx > 0 {
-                                    ui.add_space(10.0);
-                                    ui.separator();
-                                    ui.add_space(10.0);
-                                }
-                                notice_header(ui, item);
-                                ui.add_space(4.0);
-                                notice_body(ui, item, cache);
-                            }
-                        });
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if gh::primary_button(ui, "我知道了").clicked() {
-                            dismiss = true;
-                        }
-                        gh::muted(ui, "关闭后这些公告不会再弹，随时能在「公告」页里翻回去看");
-                    });
-                });
-        }
-
-        if dismiss || !open {
-            for item in &items {
-                notice::mark_read(&mut config.read_notices, &item.id);
+        if finished {
+            let Some(win) = self.popup.take() else {
+                return;
+            };
+            for id in &win.ids {
+                notice::mark_read(&mut config.read_notices, id);
             }
             if let Err(e) = save_config(config) {
                 tracing::warn!("保存公告已读记录失败: {e}");
             }
-            self.popup_open = false;
+            tracing::info!("公告提醒窗口已关闭，{} 条标记为已读", win.ids.len());
+            return;
         }
+
+        let Some(win) = self.popup.as_ref() else {
+            return;
+        };
+        let open = win.open.clone();
+        let acked = win.acked.clone();
+        let items = win.items.clone();
+        let cache = win.cache.clone();
+
+        // 每帧往 egui 注册一次这个 viewport，不注册窗口就没了
+        ctx.show_viewport_deferred(
+            egui::ViewportId::from_hash_of("simplelogin-notice-popup"),
+            egui::ViewportBuilder::default()
+                .with_title("公告")
+                .with_inner_size([560.0, 520.0])
+                .with_min_inner_size([360.0, 240.0])
+                .with_resizable(true),
+            move |ui, _class| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    let snapshot: Vec<Notice> = items
+                        .lock()
+                        .map(|v| v.clone())
+                        .unwrap_or_default();
+                    if snapshot.is_empty() {
+                        ui.label("没有需要提醒的公告。");
+                    } else {
+                        // 底部按钮固定，正文自己滚，窗口拉多小都不挤
+                        let footer = 46.0;
+                        let body_h = (ui.available_height() - footer).max(120.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(body_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                for (idx, item) in snapshot.iter().enumerate() {
+                                    if idx > 0 {
+                                        ui.add_space(10.0);
+                                        ui.separator();
+                                        ui.add_space(10.0);
+                                    }
+                                    notice_header(ui, item);
+                                    ui.add_space(4.0);
+                                    if let Ok(mut c) = cache.lock() {
+                                        notice_body(ui, item, &mut c);
+                                    }
+                                }
+                            });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            if gh::primary_button(ui, "我知道了").clicked() {
+                                acked.store(true, Ordering::Relaxed);
+                            }
+                            gh::muted(ui, "关闭后这些公告不会再弹，随时能在「公告」页里翻回去看");
+                        });
+                    }
+                });
+
+                // 用户点了窗口的关闭按钮：记下来，下一帧不再注册
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    open.store(false, Ordering::Relaxed);
+                }
+            },
+        );
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, config: &mut SmpConfig, _toast: &mut ToastManager) {
