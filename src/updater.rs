@@ -152,6 +152,10 @@ pub fn run_update_worker(
         Err(e) => tracing::warn!("刷新证书黑名单失败: {e}"),
     }
 
+    // 顺手把本机证书的公开信息报给云端，管理端网页上能看到谁在用、用的哪一级。
+    // 没证书、或证书已失效就直接跳过；网络失败也只是少一条记录，不影响更新
+    crate::cert_report::report_if_licensed();
+
     let builder = match Updater::builder().current_version(env!("CARGO_PKG_VERSION")) {
         Ok(b) => b,
         Err(e) => {

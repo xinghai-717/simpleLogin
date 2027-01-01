@@ -22,3 +22,15 @@ compatibility_date = "2026-12-01"
 # GITHUB_TOKEN 是 secret，别写进这个文件（会被提交进 git）。
 # 它在面板 Workers → 该 Worker → Settings → Variables and Secrets 里加，
 # 类型选 Secret，值是 GitHub PAT（public repo 只读权限就够）。
+
+# 证书上报存档用的 KV 命名空间（POST /cert/report 写入，GET /cert 页面读取）。
+#
+# 建法：Cloudflare 面板 → Storage & Databases → KV → Create instance，
+# 名字随意（比如 simplelogin-certs），建完把这行的 ID 粘到下面 id 里，
+# 再去掉 [[kv_namespaces]] 这两行的注释，推一次 master 就会自动部署。
+#
+# 没绑定也不会炸：Worker 照常跑，只是 POST /cert/report 返回 503、
+# GET /cert 页面顶部提示「KV 还没绑定」。
+# [[kv_namespaces]]
+# binding = "CERTS"
+# id = "把面板上的命名空间 ID 粘到这里"

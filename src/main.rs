@@ -15,6 +15,7 @@ mod update_provider;
 mod single_instance;
 mod restart;
 mod env_check;
+mod cert_report;
 
 use std::sync::{Arc, Mutex};
 use eframe::egui;
