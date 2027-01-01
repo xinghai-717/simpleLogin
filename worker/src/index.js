@@ -77,7 +77,7 @@ export default {
 
     let res;
     try {
-      res = await route(request, env, url, rid);
+      res = await route(request, env, url, rid, ctx);
     } catch (e) {
       // 兜底：handler 自己没接住的异常，响应里带 request_id，方便直接拿它搜日志
       logError('unhandled_exception', e, meta);
@@ -101,7 +101,7 @@ export default {
   }
 };
 
-async function route(request, env, url, rid) {
+async function route(request, env, url, rid, ctx) {
   switch (url.pathname) {
     case '/':
     case '/index.html':
@@ -111,7 +111,7 @@ async function route(request, env, url, rid) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, rid);
+      return proxyExe(request, env, rid, ctx);
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -785,8 +785,13 @@ async function proxyExe(request, env, rid) {
   // 同一个版本永远是同一份字节，换版本 manifest 会给新 key，不会把旧包发出去
   const rev = (new URL(request.url).searchParams.get('v') || '').trim().slice(0, 40);
   const ttl = rev ? EXE_CACHE_SECONDS : EXE_CACHE_SECONDS_SHORT;
+  // 缓存键必须自己指定：直接拿 URL 当键的话，实测这个 zone 上不同的 query
+  // 会落到同一条缓存（age 一模一样），换版本时边缘就会继续发旧包。
+  // 这里把版本号写进键里，一个版本一条缓存，绝对不串
+  const cacheKeyUrl = `https://${new URL(request.url).host}/__exe/${rev || 'latest'}`;
   const edgeOpts = {
     cacheEverything: true,
+    cacheKey: cacheKeyUrl,
     cacheTtlByStatus: { '200-299': ttl, '300-399': 60, '400-599': 30 }
   };
 
@@ -806,6 +811,30 @@ async function proxyExe(request, env, rid) {
       return fetch(url, { headers: fwd, redirect: 'follow' });
     }
   };
+
+  // 边缘还没有整包时预热一份：客户端分片下的是 206，不会被缓存，
+  // 只有整包进缓存之后，后面的分片才能直接从边缘切（实测可行）
+  if (rev && request.method === 'GET' && ctx && !request.headers.get('x-warm')) {
+    try {
+      const hit = await cache.match(cacheKeyUrl);
+      if (!hit) {
+        ctx.waitUntil(
+          (async () => {
+            const warm = await fetch(RELEASE_DIRECT_URL, {
+              redirect: 'follow',
+              cf: { cacheEverything: true, cacheKey: cacheKeyUrl, cacheTtl: ttl }
+            });
+            if (!warm.ok) return;
+            // 必须把 body 读干净，否则边缘只会存下一个残缺对象
+            await warm.arrayBuffer();
+            logInfo('exe_cache_warmed', { rid, rev, bytes: warm.headers.get('content-length') });
+          })().catch((e) => logWarn('exe_cache_warm_failed', { rid, rev, error: e && e.message }))
+        );
+      }
+    } catch (e) {
+      logWarn('exe_cache_lookup_failed', { rid, error: e && e.message });
+    }
+  }
 
   // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
   // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
