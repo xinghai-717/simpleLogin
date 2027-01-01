@@ -289,7 +289,7 @@ async function certReport(request, env) {
       subject: clip(raw.subject, 120),
       issuer: clip(raw.issuer, 120),
       issuer_serial: clip(raw.issuer_serial, 64),
-      level: clip(raw.level, 24),
+      level: normLevel(raw.level),
       kid: clip(raw.kid, 64),
       pubkey: clip(raw.pubkey, 160),
       sig: clip(raw.sig, 256),
@@ -323,7 +323,12 @@ async function readAllCerts(env) {
         env.CERTS.get(k.name, 'json').catch(() => null)
       )
     );
-    for (const v of values) if (v && v.serial) items.push(v);
+    for (const v of values) {
+      if (!v || !v.serial) continue;
+      // 旧记录可能存的是裸数字等级，读出来顺手归一化
+      v.level = normLevel(v.level);
+      items.push(v);
+    }
     cursor = page.list_complete ? undefined : page.cursor;
   } while (cursor);
 
@@ -599,6 +604,16 @@ function esc(value) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+// 客户端可能传 "L1" / "l1" / 1，统一成 L1 这种带前缀的大写形式。
+// 页面统计（L1/L2/L3 计数）和等级标签配色都按前缀匹配，不归一化就会全部落空。
+function normLevel(value) {
+  if (value === null || value === undefined || value === '') return '\u2014';
+  const raw = String(value).trim().toUpperCase();
+  if (raw.startsWith('L')) return clip(raw, 24);
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? `L${n}` : clip(raw, 24);
 }
 
 function clip(value, max) {
