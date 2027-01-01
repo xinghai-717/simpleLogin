@@ -136,7 +136,13 @@ async function sitePage(env, rid) {
     if (!error && text) {
       const manifest = JSON.parse(text);
       meta.version = manifest.version || '';
-      meta.notes = String(manifest.notes || '').split('\n')[0].slice(0, 48);
+      // 更新说明是 Markdown，首行常常就是「## SimpleLogin 4.0.0」这种标题，
+      // 剥掉 #/*/-> 这些前缀再取第一行，否则首屏会露出一串井号
+      meta.notes = String(manifest.notes || '')
+        .split('\n')
+        .map((line) => line.replace(/^\s*(#{1,6}|[-*+>]+)\s*/, '').trim())
+        .find((line) => line.length > 0) || '';
+      meta.notes = meta.notes.slice(0, 48);
       const packages = manifest.packages || {};
       const pkg = packages[TARGET] || Object.values(packages)[0];
       meta.sha = pkg && pkg.checksum ? String(pkg.checksum).replace(/^sha256:/i, '') : '';
