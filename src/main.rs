@@ -7,6 +7,7 @@ mod widgets;
 mod logger;
 mod admin;
 mod updater;
+mod download;
 mod tray;
 mod autostart;
 mod auto_login_manager;

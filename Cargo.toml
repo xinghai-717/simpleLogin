@@ -30,6 +30,8 @@ num-bigint = "0.5.1"
 regex = "1.13.1"
 reqwest = { version = "0.13.5" , features = ["blocking", "form", "cookies"] }
 serde = { version = "1.0.229", features = ["derive"] }
+# 自带的更新包下载器要自己算 sha256（Cargo.lock 里本来就有这个版本，等于白捡）
+sha2 = "0.10"
 sysinfo = "0.40.1"
 toml = "1.2.1"
 tracing = "0.1.44"

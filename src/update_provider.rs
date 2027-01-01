@@ -15,8 +15,10 @@
 //! }
 //! ```
 //!
-//! 客户端把它翻译成 shipup 的 Manifest，下载、校验、替换、重启还是走 shipup 那一套，
-//! 只有清单来源变了。这份格式没有签名字段，所以清单本身不再验 Ed25519，
+//! 客户端把它翻译成 shipup 的 Manifest（版本比较、公告交给 shipup），
+//! 清单里 url / sha256 / size 另存一份给自带的下载器（`crate::download`）——
+//! shipup 自己的下载器在同一条链接上只有几百 KB/s，用不了。
+//! 这份格式没有签名字段，所以清单本身不再验 Ed25519，
 //! 靠 HTTPS + 包体 sha256 保证完整性；老的 `last.json` 继续留作备用端点。
 
 use std::time::Duration;
@@ -359,6 +361,36 @@ fn remember_seq(seq: u64) {
     let _ = std::fs::write(path, seq.to_string());
 }
 
+/// 最近一次通过验签的清单细节
+///
+/// shipup 的 `Update` 只暴露版本号和公告，拿不到 url / sha256 / size。
+/// 自带的下载器（`crate::download`）要直接用这些值，所以解析时顺手存一份在这里。
+#[derive(Clone, Debug)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: Option<u64>,
+}
+
+static LAST_RELEASE: std::sync::OnceLock<std::sync::Mutex<Option<ReleaseInfo>>> =
+    std::sync::OnceLock::new();
+
+fn release_slot() -> &'static std::sync::Mutex<Option<ReleaseInfo>> {
+    LAST_RELEASE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn remember_release(info: ReleaseInfo) {
+    if let Ok(mut slot) = release_slot().lock() {
+        *slot = Some(info);
+    }
+}
+
+/// 取最近一次解析出来的清单细节；没有就是没解析过
+pub fn last_release() -> Option<ReleaseInfo> {
+    release_slot().lock().ok().and_then(|slot| slot.clone())
+}
+
 /// 拼出待签名文本。字段顺序固定，空值统一写 `-`
 fn update_payload(version: &str, sha256: &str, force: bool, expires: &str, seq: u64) -> String {
     let expires = if expires.trim().is_empty() { "-" } else { expires.trim() };
@@ -601,6 +633,15 @@ fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<M
     verify_update_sig(&payload, &raw.sig, pubkey_b64)?;
     tracing::info!("更新清单签名校验通过：{}", raw.version);
 
+    // 顺手存一份清单细节：自带的下载器后面直接用 url / sha256 / size 下载，
+    // 不再让 shipup 自己发请求（它那条路在同一条链接上实测只有几百 KB/s）
+    let release_snapshot = ReleaseInfo {
+        version: raw.version.clone(),
+        url: raw.url.trim().to_string(),
+        sha256: raw.sha256.trim().to_string(),
+        size: raw.size,
+    };
+
     // 2. 过了有效期的清单不认，防止有人把旧清单拿出来重放
     if let Some(expires_at) = parse_rfc3339_secs(&raw.expires) {
         let now = std::time::SystemTime::now()
@@ -663,10 +704,11 @@ fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<M
     }
 
     let parsed = Manifest::from_json_str(&manifest.to_string())?;
-    // 走到这一步说明这份清单是可信的，记下序号，下次更旧的不认
+    // 走到这一步说明这份清单是可信的，记下序号与下载细节，下次更旧的不认
     if let Some(seq) = raw.seq {
         remember_seq(seq);
     }
+    remember_release(release_snapshot);
     Ok(parsed)
 }
 

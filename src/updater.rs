@@ -53,6 +53,10 @@ pub fn cleanup_partial_downloads() {
     // 先让 shipup 自己收旧 exe 备份（Windows 的 *.shipup.old、macOS 的 .old bundle）
     shipup::cleanup_old_backups();
 
+    // 自带下载器的暂存目录（系统 temp 下的 simplelogin_update/）也一起清：
+    // 一个 37 MB 的包留在那儿没人管，用户装完还占着几十 MB
+    crate::download::cleanup_staging(None);
+
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             if let Ok(entries) = std::fs::read_dir(dir) {
@@ -250,7 +254,7 @@ pub fn run_update_worker(
     if test_mode.is_none() {
         tracing::info!("云端清单 {}", pcl_manifest_url());
     }
-    tracing::info!("下载策略：单流整包（靠云端边缘缓存加速，不走 Range 分片）");
+    tracing::info!("下载策略：自带下载器（HTTP/1.1 单连接 + 256 KiB 缓冲，不走 Range 分片）");
     let updater = match build_updater(sources, test_mode.is_some()) {
         Ok(u) => u,
         Err(e) => {
@@ -309,10 +313,29 @@ pub fn run_update_worker(
 
             // 强制更新连下载阶段都不给取消标记，传 None 就直接下到底
             let cancel_for_download = if mandatory { None } else { Some(cancel_flag.clone()) };
-            let result = update.download_and_install_with_cancellation(
-                cancel_for_download,
-                event_forwarder(tx.clone()),
-            );
+            let result = match crate::update_provider::last_release() {
+                // 清单细节在手上：走自带下载器（照 curl 的做法，HTTP/1.1 单连接）
+                Some(release) if release.version == update.version().to_string() => {
+                    download_and_install(&release, &tx, cancel_for_download.as_ref(), true)
+                }
+                other => {
+                    match other {
+                        Some(release) => tracing::warn!(
+                            "清单版本 {} 与 shipup 报的 {} 对不上，退回内置下载器",
+                            release.version,
+                            update.version()
+                        ),
+                        None => tracing::warn!("没拿到清单细节（url/sha256），退回内置下载器"),
+                    }
+                    update
+                        .download_and_install_with_cancellation(
+                            cancel_for_download,
+                            event_forwarder(tx.clone()),
+                        )
+                        .map(|_| ())
+                        .map_err(|e| describe_update_error(&e))
+                }
+            };
 
             match result {
                 Ok(_) => {
@@ -322,14 +345,14 @@ pub fn run_update_worker(
                     // 统一下发对象，交给主线程决定
                     let _ = tx.send(UpdateMessage::ReadyToRestart(update));
                 }
-                Err(e) => {
+                Err(msg) => {
                     // 不管是取消还是出错，半截的包都留着没用
                     cleanup_partial_downloads();
                     if cancel_flag.load(Ordering::Relaxed) {
                         tracing::info!("更新已按用户要求取消");
                         let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
                     } else {
-                        let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e))));
+                        let _ = tx.send(UpdateMessage::State(UpdateState::Error(msg)));
                     }
                 }
             }
@@ -390,10 +413,63 @@ fn event_forwarder(tx: std::sync::mpsc::Sender<UpdateMessage>) -> impl FnMut(Upd
     }
 }
 
+/// 用自带下载器跑「下载 → 校验 → 替换程序」
+///
+/// 为什么不用 shipup 的下载：它建的 reqwest 客户端什么都没配（不锁 HTTP 版本、
+/// 64 KiB 小缓冲），用户实测同一条链接只有 443 KB/s，而 curl 有 10 MB/s 以上。
+/// `crate::download` 照 curl 的做法来：强制 HTTP/1.1、256 KiB 缓冲、单条连接。
+fn download_and_install(
+    release: &crate::update_provider::ReleaseInfo,
+    tx: &std::sync::mpsc::Sender<UpdateMessage>,
+    cancel: Option<&Arc<AtomicBool>>,
+    install: bool,
+) -> Result<(), String> {
+    tracing::info!(
+        "自带下载器：HTTP/1.1 单连接 + {} KiB 缓冲，{}（{} 字节）",
+        256,
+        release.url,
+        release
+            .size
+            .map(|size| size.to_string())
+            .unwrap_or_else(|| "未知".to_string())
+    );
+
+    let mut forward = crate::download::forward_to_ui(tx.clone());
+    let outcome = crate::download::download(
+        &release.version,
+        &release.url,
+        &release.sha256,
+        release.size,
+        cancel,
+        &mut forward,
+    )?;
+
+    let mib = outcome.bytes as f64 / 1024.0 / 1024.0;
+    let mib_per_sec = if outcome.seconds > 0.0 {
+        mib / outcome.seconds
+    } else {
+        0.0
+    };
+    tracing::info!(
+        "下载完成：{mib:.1} MiB / {:.1}s ≈ {mib_per_sec:.1} MiB/s",
+        outcome.seconds
+    );
+
+    if !install {
+        let _ = std::fs::remove_file(&outcome.path);
+        return Ok(());
+    }
+
+    let _ = tx.send(UpdateMessage::State(UpdateState::Installing {
+        stage: InstallStage::Replacing,
+    }));
+    crate::download::install(&outcome.path)
+}
+
 /// 强制测试用：只下载并校验，把结果报给界面，然后删掉临时包。
 ///
 /// 这条路的用处是**在不替换自己**的前提下验证整条下载链路：清单解析、
-/// 大小字段、Range 探测、sha256 校验。真正的安装覆盖另外再点一次。
+/// 大小字段、sha256 校验。真正的安装覆盖另外再点一次。
 fn run_download_only_test(
     tx: &std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: &Arc<AtomicBool>,
@@ -407,16 +483,37 @@ fn run_download_only_test(
     }));
 
     let started = std::time::Instant::now();
-    let result = update.download_with_cancellation(
-        Some(cancel_flag.clone()),
-        event_forwarder(tx.clone()),
-    );
+
+    // 有清单细节就走自带下载器，跟真实更新一条路，测出来的速度才有意义
+    let release = crate::update_provider::last_release()
+        .filter(|release| release.version == update.version().to_string());
+
+    let result = match release {
+        Some(release) => {
+            let mut forward = crate::download::forward_to_ui(tx.clone());
+            crate::download::download(
+                &release.version,
+                &release.url,
+                &release.sha256,
+                release.size,
+                Some(cancel_flag),
+                &mut forward,
+            )
+            .map(|outcome| (outcome.path, outcome.bytes))
+        }
+        None => update
+            .download_with_cancellation(Some(cancel_flag.clone()), event_forwarder(tx.clone()))
+            .map(|downloaded| {
+                let path = downloaded.downloaded_path().to_path_buf();
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                (path, bytes)
+            })
+            .map_err(|e| describe_update_error(&e)),
+    };
 
     match result {
-        Ok(downloaded) => {
+        Ok((path, bytes)) => {
             let seconds = started.elapsed().as_secs_f64();
-            let path = downloaded.downloaded_path().to_path_buf();
-            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let speed = if seconds > 0.0 {
                 (bytes as f64 / seconds) as u64
             } else {
@@ -449,7 +546,7 @@ fn run_download_only_test(
                 let _ = tx.send(UpdateMessage::State(UpdateState::Cancelled));
             } else {
                 tracing::error!("强制测试更新失败: {e}");
-                let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e))));
+                let _ = tx.send(UpdateMessage::State(UpdateState::Error(e)));
             }
         }
     }
@@ -465,7 +562,7 @@ pub fn run_update_selftest(install: bool) -> i32 {
     println!("== 更新系统自检 ==");
     println!("当前版本 {}", env!("CARGO_PKG_VERSION"));
     println!("清单地址 {url}");
-    println!("下载策略 单流整包（云端边缘缓存命中时最快）");
+    println!("下载策略 自带下载器（HTTP/1.1 单连接 + 256 KiB 缓冲）");
 
     let sources = vec![PclProvider::new(url)];
     let updater = match build_updater(sources, true) {
@@ -491,63 +588,131 @@ pub fn run_update_selftest(install: bool) -> i32 {
 
     let started = std::time::Instant::now();
     let mut last_print = std::time::Instant::now();
-    let mut total_bytes = 0u64;
     let cancel = Arc::new(AtomicBool::new(false));
 
-    let downloaded = match update.download_with_cancellation(Some(cancel), |event| match event {
-        UpdateEvent::DownloadStarted { total_bytes: t } => {
-            total_bytes = t.unwrap_or(0);
-            println!("开始下载，总大小 {} 字节", total_bytes);
-        }
-        UpdateEvent::DownloadProgress {
-            downloaded_bytes,
-            percent,
-            speed_bytes_per_sec,
-            ..
-        } => {
-            // 每半秒打一行，别刷屏
-            if last_print.elapsed() >= Duration::from_millis(500) {
-                last_print = std::time::Instant::now();
-                println!(
-                    "  {:>5.1}%  {}  {}/s",
-                    percent.unwrap_or(0.0),
-                    downloaded_bytes,
-                    speed_bytes_per_sec.unwrap_or(0)
-                );
+    // 有清单细节就走自带下载器（跟真实更新同一条路），拿不到才退回 shipup
+    let release = crate::update_provider::last_release()
+        .filter(|release| release.version == update.version().to_string());
+
+    let (path, bytes) = match release.as_ref() {
+        Some(release) => {
+            println!(
+                "自带下载器：HTTP/1.1 单连接，{}（{} 字节）",
+                release.url,
+                release
+                    .size
+                    .map(|size| size.to_string())
+                    .unwrap_or_else(|| "未知".to_string())
+            );
+            let mut cb = |event: crate::download::Event| match event {
+                crate::download::Event::Started { total, resumed_from } => {
+                    println!(
+                        "开始下载，总大小 {} 字节（续传起点 {}）",
+                        total
+                            .map(|total| total.to_string())
+                            .unwrap_or_else(|| "未知".to_string()),
+                        resumed_from
+                    );
+                }
+                crate::download::Event::Progress {
+                    downloaded,
+                    total,
+                    percent,
+                    speed,
+                } => {
+                    // 每半秒打一行，别刷屏
+                    if last_print.elapsed() >= Duration::from_millis(500) {
+                        last_print = std::time::Instant::now();
+                        println!(
+                            "  {:>5.1}%  {} / {}  {}/s",
+                            percent,
+                            downloaded,
+                            total
+                                .map(|total| total.to_string())
+                                .unwrap_or_else(|| "?".to_string()),
+                            speed
+                        );
+                    }
+                }
+                crate::download::Event::Verifying => println!("校验 sha256…"),
+            };
+            match crate::download::download(
+                &release.version,
+                &release.url,
+                &release.sha256,
+                release.size,
+                Some(&cancel),
+                &mut cb,
+            ) {
+                Ok(outcome) => (outcome.path, outcome.bytes),
+                Err(e) => {
+                    eprintln!("下载失败: {e}");
+                    return 4;
+                }
             }
         }
-        UpdateEvent::VerifyingChecksum => println!("校验 sha256…"),
-        other => tracing::debug!("自检事件 {other:?}"),
-    }) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("下载失败: {e}");
-            return 4;
+        None => {
+            println!("没拿到清单细节（url/sha256），退回 shipup 内置下载器");
+            let mut total_bytes = 0u64;
+            let downloaded = match update.download_with_cancellation(Some(cancel), |event| match event {
+                UpdateEvent::DownloadStarted { total_bytes: t } => {
+                    total_bytes = t.unwrap_or(0);
+                    println!("开始下载，总大小 {} 字节", total_bytes);
+                }
+                UpdateEvent::DownloadProgress {
+                    downloaded_bytes,
+                    percent,
+                    speed_bytes_per_sec,
+                    ..
+                } => {
+                    if last_print.elapsed() >= Duration::from_millis(500) {
+                        last_print = std::time::Instant::now();
+                        println!(
+                            "  {:>5.1}%  {}  {}/s",
+                            percent.unwrap_or(0.0),
+                            downloaded_bytes,
+                            speed_bytes_per_sec.unwrap_or(0)
+                        );
+                    }
+                }
+                UpdateEvent::VerifyingChecksum => println!("校验 sha256…"),
+                other => tracing::debug!("自检事件 {other:?}"),
+            }) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("下载失败: {e}");
+                    return 4;
+                }
+            };
+            let path = downloaded.downloaded_path().to_path_buf();
+            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            (path, bytes)
         }
     };
 
     let seconds = started.elapsed().as_secs_f64();
-    let path = downloaded.downloaded_path().to_path_buf();
-    let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     let speed = if seconds > 0.0 { (bytes as f64 / seconds) as u64 } else { 0 };
     println!(
-        "下载+校验完成：{} 字节 / {:.1}s ≈ {}/s（{:.1} KB/s）",
+        "下载+校验完成：{} 字节 / {:.1}s ≈ {}/s（{:.1} KB/s，{:.1} MiB/s）",
         bytes,
         seconds,
         speed,
-        speed as f64 / 1024.0
+        speed as f64 / 1024.0,
+        speed as f64 / 1024.0 / 1024.0
     );
-    // 清单里的 size 和实际字节对不上说明 size 字段有问题（分片会切错，必须查）
-    if total_bytes > 0 && total_bytes != bytes {
+    // 清单里的 size 和实际字节对不上说明 size 字段有问题（必须查）
+    if let Some(declared) = release.as_ref().and_then(|release| release.size)
+        && declared != bytes
+    {
         eprintln!(
             "警告：清单声明 {} 字节，实际下载 {} 字节，两者不一致",
-            total_bytes, bytes
+            declared, bytes
         );
     }
 
     if install {
         println!("开始安装（会替换当前程序）…");
-        if let Err(e) = downloaded.install(|event| tracing::debug!("安装事件 {event:?}")) {
+        if let Err(e) = crate::download::install(&path) {
             eprintln!("安装失败: {e}");
             return 5;
         }
