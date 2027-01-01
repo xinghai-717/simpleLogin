@@ -683,8 +683,12 @@ pub mod gh {
         v.warn_fg_color = p.warn;
         v.error_fg_color = p.danger;
 
-        // 选中文字、滑块填充、勾选框都用这一层，主题色在这里最显眼
+        // 选中文字、滑块填充、勾选框都用这一层，主题色在这里最显眼。
+        // selection.stroke 同时决定选中项的文字色和描边：egui 的 Button::selectable
+        // 选中时会把 selection.bg_fill 当底、selection.stroke 当文字色，
+        // 所以导航高亮、设置里的选中块都会跟着主题色走，不会残留默认的深蓝字。
         v.selection.bg_fill = p.select_bg;
+        v.selection.stroke = Stroke::new(1.0, p.primary_deep);
 
         // 按下/激活态换成主题色，其他状态的底色和描边保持 egui 默认
         // 只换按下态的底色；文字色必须留默认，egui 的 .strong() 文本取的就是
