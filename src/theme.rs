@@ -674,6 +674,26 @@ pub mod gh {
         v
     }
 
+    /// 只染色、不动几何的视觉：圆角、阴影、内边距、控件尺寸全保留 egui 默认，
+    /// 只在默认视觉上替换语义色和主题色，界面手感跟改造前一模一样。
+    pub fn visuals_colors(p: &Palette) -> egui::Visuals {
+        let mut v = if p.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+
+        v.hyperlink_color = p.link;
+        v.warn_fg_color = p.warn;
+        v.error_fg_color = p.danger;
+
+        // 选中文字、滑块填充、勾选框都用这一层，主题色在这里最显眼
+        v.selection.bg_fill = p.select_bg;
+
+        // 按下/激活态换成主题色，其他状态的底色和描边保持 egui 默认
+        v.widgets.active.bg_fill = p.primary;
+        v.widgets.active.weak_bg_fill = p.primary;
+        v.widgets.active.bg_stroke = Stroke::new(1.0, p.primary_deep);
+        v.widgets.active.fg_stroke = Stroke::new(1.0, p.on_primary);
+        v
+    }
+
     /// 字阶：21 / 14 / 12 一档（DESIGN.md 的 heading-sm / body / caption-mono）。
     ///
     /// 窗口设了 1.2 倍缩放（app.rs 的 set_zoom_factor），所以这里给逻辑值，
@@ -783,16 +803,12 @@ pub mod gh {
     }
 }
 
-/// 把规范装进当前上下文：亮暗两套视觉 + 字阶间距 + 当前主题色。
+/// 把主题色装进当前上下文：只染色，字号、间距、圆角、阴影一律不动。
 #[allow(dead_code)]
 pub fn apply(ctx: &egui::Context, accent: AccentChoice) {
     gh::set_accent(ctx, accent);
     for theme in [egui::Theme::Light, egui::Theme::Dark] {
         let palette = gh::with_accent(gh::of(theme), accent.rgb());
-        ctx.set_visuals_of(theme, gh::visuals(&palette));
+        ctx.set_visuals_of(theme, gh::visuals_colors(&palette));
     }
-    ctx.all_styles_mut(|style| {
-        gh::text_styles(style);
-        gh::spacing(style);
-    });
 }

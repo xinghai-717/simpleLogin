@@ -206,8 +206,9 @@ impl SettingsPage {
             .map(|b| format!("{:.1} MB", b as f64 / 1024.0 /1024.0))
             .unwrap_or_else(|| "N/A".to_string());
 
-        crate::theme::gh::eyebrow(ui, "settings");
-        crate::theme::gh::title(ui, "设置");
+        ui.add(
+            egui::Label::new(egui::RichText::new("设置").heading()).selectable(false),
+        );
         // 主题选择
         ui.separator();
         ui.horizontal(|ui| {

@@ -144,8 +144,8 @@ impl ToastManager {
                 .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(current_offset_x, current_y_offset))
                 .constrain(false)
                 .show(ctx, |ui| {
-                    let bg_color = palette.canvas.gamma_multiply(opacity);
-                    let text_color = palette.ink.gamma_multiply(opacity);
+                    let bg_color = ui.visuals().window_fill.gamma_multiply(opacity);
+                    let text_color = ui.visuals().text_color().gamma_multiply(opacity);
 
                     let frame = egui::Frame::default()
                         .fill(bg_color)
