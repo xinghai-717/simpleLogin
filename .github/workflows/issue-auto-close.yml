@@ -2,10 +2,13 @@ name: Issue Auto Close
 
 # 按标签自动收尾 issue：
 # - 不修复 / 重复 / 已实现：立即关闭
-# - 信息补充 / 无法复现：标记后 3 天内没有新动静就关闭；期间有修改则把标签摘掉
+# - 信息补充 / 无法复现：标记后 3 天内「提交者本人」没有新动静就关闭；有响应就把标签摘掉、计时清零
 # - 不规范：同上，窗口缩到 1 天
 # - 标题还是模板占位语、勾了「没认真填写」、或者模板里的必看项没勾，自动打上「不规范」并说明原因
-# 「有新动静」= 打标签之后 issue 又被编辑或评论过（用打标签的时间点 + 60 秒宽限判断）。
+#
+# 「有新动静」的口径：打上该标签之后，**提交者本人**评论过，或者提交者改过正文。
+# 维护者自己的追问、机器人发的提示都不算——不然维护者回一句「请补版本号」，
+# 计时就被清零了，等于永远不会自动收尾。
 
 on:
   schedule:
@@ -13,6 +16,10 @@ on:
     - cron: "0 0 * * *"
   issues:
     types: [opened, labeled, edited]
+  # 关键：评论也要触发。之前只在 opened/labeled/edited 上跑，
+  # 提交者第二天补了信息，标签还挂在那儿，等到下次扫描直接按超时关掉
+  issue_comment:
+    types: [created]
   workflow_dispatch:
 
 permissions:
@@ -27,7 +34,8 @@ jobs:
         with:
           script: |
             const DAY = 24 * 60 * 60 * 1000;
-            const GRACE = 60 * 1000;
+            // 打标签这几秒里更新的东西不算「响应」，只防并发写的时间戳抖动
+            const GRACE = 5 * 1000;
 
             const CLOSE_NOW = ['不修复', '重复', '已实现'];
             const THREE_DAYS = ['信息补充', '无法复现'];
@@ -42,6 +50,13 @@ jobs:
               不规范: '这个 issue 内容不完整，标记「不规范」后 1 天内没有修改，按仓库约定自动关闭。请按模板重新填写后再提交。',
             };
 
+            /** 机器人 / 客服号发的评论不算「提交者在响应」 */
+            function isBot(login) {
+              if (!login) return true;
+              const name = login.toLowerCase();
+              return name.endsWith('[bot]') || name === 'github-actions';
+            }
+
             /** 取某个标签最近一次被贴上的时间戳（毫秒） */
             async function labeledAt(number, label) {
               const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
@@ -54,6 +69,40 @@ jobs:
               );
               if (hits.length === 0) return null;
               return Date.parse(hits[hits.length - 1].created_at);
+            }
+
+            /**
+             * 打标签之后，提交者本人干过什么？（评论 / 改正文）
+             * 返回最后一次动静的时间戳，没有就返回 0。
+             *
+             * 只认提交者本人的动作、且只认评论和编辑：
+             * 维护者回一句「请补版本号」、机器人发提示、别人加了个无关标签，
+             * 都不该把计时清零。
+             */
+            async function authorActivitySince(issue, sinceMs) {
+              const author = ((issue.user && issue.user.login) || '').toLowerCase();
+              if (!author) return 0;
+              const events = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                ...context.repo,
+                issue_number: issue.number,
+                per_page: 100,
+              });
+
+              let last = 0;
+              for (const e of events) {
+                const at = Date.parse(e.created_at || '');
+                if (!at || at <= sinceMs) continue;
+                const actor = ((e.actor && e.actor.login) || (e.user && e.user.login) || '').toLowerCase();
+
+                if (e.event === 'commented') {
+                  if (!isBot(actor) && actor === author) last = Math.max(last, at);
+                } else if (e.event === 'edited') {
+                  // 正文被改就是提交者在补信息。拿不到操作者时按提交者算，
+                  // 机器人改格式的场景本来就少
+                  if (!actor || actor === author) last = Math.max(last, at);
+                }
+              }
+              return last;
             }
 
             async function closeIssue(issue, label) {
@@ -71,14 +120,14 @@ jobs:
               core.info(`#${issue.number} 已关闭（${label}）`);
             }
 
-            async function dropLabel(issue, label) {
+            async function dropLabel(issue, label, reason) {
               try {
                 await github.rest.issues.removeLabel({
                   ...context.repo,
                   issue_number: issue.number,
                   name: label,
                 });
-                core.info(`#${issue.number} 有新进展，摘掉标签「${label}」`);
+                core.info(`#${issue.number} 摘掉标签「${label}」：${reason}`);
               } catch (err) {
                 core.warning(`#${issue.number} 摘标签 ${label} 失败：${err.message}`);
               }
@@ -208,25 +257,40 @@ jobs:
                 // 时间线里没有打标签记录时，退回用 issue 的最后更新时间当起点
                 const at = (await labeledAt(issue.number, label)) ?? Date.parse(issue.updated_at);
 
+                // 先看有没有响应，再谈超时：顺序反了就会出现「昨天刚补了信息，
+                // 今天凌晨扫描按 3 天超时关掉」这种离谱结果
+                const activity = await authorActivitySince(issue, at + GRACE);
+                if (activity > 0) {
+                  await dropLabel(
+                    issue,
+                    label,
+                    `提交者 ${new Date(activity).toISOString()} 有响应，计时清零`
+                  );
+                  continue;
+                }
+
                 const age = Date.now() - at;
                 if (age > days * DAY) {
                   await closeIssue(issue, label);
                   return;
                 }
 
-                // 标签贴上之后又被编辑或评论过，说明提交者在响应，标签不该继续挂着
-                const updated = Date.parse(issue.updated_at);
-                if (updated - at > GRACE) {
-                  await dropLabel(issue, label);
-                } else {
-                  core.info(`#${issue.number}「${label}」还剩 ${Math.ceil((days * DAY - age) / DAY)} 天`);
-                }
+                core.info(`#${issue.number}「${label}」还剩 ${Math.ceil((days * DAY - age) / DAY)} 天`);
               }
             }
 
             const payloadIssue = context.payload.issue;
             if (payloadIssue) {
-              // labeled / edited 事件：只处理这一条
+              // opened / labeled / edited / issue_comment：只处理这一条。
+              // 机器人自己的评论不处理，免得自己触发自己
+              const commentAuthor =
+                context.payload.comment && context.payload.comment.user
+                  ? context.payload.comment.user.login
+                  : null;
+              if (commentAuthor && isBot(commentAuthor)) {
+                core.info('机器人评论，跳过');
+                return;
+              }
               const fresh = await github.rest.issues.get({
                 ...context.repo,
                 issue_number: payloadIssue.number,
