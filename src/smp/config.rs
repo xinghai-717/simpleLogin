@@ -57,6 +57,12 @@ pub struct SmpConfig {
     /// release 包里要真正生效还需要有效的调试授权，改了配置也没用。
     #[serde(default)]
     pub debug_mode: Option<bool>,
+    /// 已经读过的公告 id。公告是「读过就不再打扰」，只留在本地，不上报
+    #[serde(default)]
+    pub read_notices: Vec<String>,
+    /// 启动后拉到新公告时是否弹窗提醒（公告页里可以关掉，关掉后只在导航和页面上标未读）
+    #[serde(default = "default_true")]
+    pub notice_popup: bool,
 }
 
 fn default_true() -> bool {
@@ -103,6 +109,8 @@ impl Default for SmpConfig {
             update_interval_minutes: DEFAULT_UPDATE_INTERVAL_MINUTES,
             lan_update_url: default_lan_update_url(),
             debug_mode: None,
+            read_notices: Vec::new(),
+            notice_popup: true,
         }
     }
 }

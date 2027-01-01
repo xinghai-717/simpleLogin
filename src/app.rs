@@ -12,6 +12,7 @@ use crate::pages::account::AccountPage;
 use crate::pages::admin_overlay;
 use crate::pages::home::HomePage;
 use crate::pages::logs::LogPage;
+use crate::pages::notice::NoticePage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::Page;
 use crate::theme::{AccentChoice, AppTheme};
@@ -77,6 +78,8 @@ pub struct MyApp {
     settings: SettingsPage,
     /// 日志页面
     log: LogPage,
+    /// 公告页面：启动时自动拉取，未读会在导航上标出来
+    notice: NoticePage,
     /// 关于页面
     about: AboutPage,
     /// 内存中的日志
@@ -259,7 +262,7 @@ impl MyApp {
             park_window_offscreen_now();
         }
 
-        Self {
+        let mut app = Self {
             tray_app,
             tray_rx,
             // 图标常驻，main 里建托盘时已经设过可见性
@@ -289,6 +292,7 @@ impl MyApp {
             account: AccountPage::new(&config),
             settings: SettingsPage::new(&config),
             log: LogPage::default(),
+            notice: NoticePage::new(),
             about: AboutPage::default(),
             log_buffer,
             client,
@@ -306,7 +310,11 @@ impl MyApp {
             last_env_check: None,
             env_rx: None,
             ban_rx: Some(simple_login::banlist::sync_in_background()),
-        }
+        };
+
+        // 公告：每次打开都去拉一次，界面先用缓存渲染，拉到了再换（离线也不空着）
+        app.notice.start_fetch(&cc.egui_ctx);
+        app
     }
 
     /// 收启动时那次黑名单同步的结果：
@@ -610,6 +618,8 @@ impl eframe::App for MyApp {
         }
 
         self.poll_ban_sync(ctx);
+        // 公告：收启动时那次拉取的结果，有新公告就在这一帧提醒
+        self.notice.tick(ctx, &mut self.smp_config, &mut self.toast_manager);
 
         // 更新检查：按设置里的间隔（默认 10 分钟），只有“检查成功”才刷新时间戳。
         // 离线或请求失败时不动时间戳，等下次在线、过了退避时间再补。
@@ -909,11 +919,24 @@ impl eframe::App for MyApp {
                 } else {
                     &[]
                 };
+
+                // 有未读公告就在导航上加个圆点，不用一个个页面去翻
+                let unread = self.notice.unread(&self.smp_config);
+                let mut options: Vec<(Page, &'static str)> = Vec::with_capacity(Page::ALL.len());
+                for &(page, label) in Page::ALL {
+                    let label: &'static str = if page == Page::Notice && unread > 0 {
+                        "公告 ●"
+                    } else {
+                        label
+                    };
+                    options.push((page, label));
+                }
+
                 if sliding_nav(
                     ui,
                     "main_nav",
                     &mut self.current_page,
-                    Page::ALL,
+                    &options,
                     disabled,
                     120.0,
                     28.0,
@@ -964,12 +987,16 @@ impl eframe::App for MyApp {
                         env_restricted,
                     ),
                 Page::Logs => self.log.ui(ui, &self.log_buffer),
+                Page::Notice => self.notice.ui(ui, &mut self.smp_config, &mut self.toast_manager),
                 Page::About => self.about.ui(ui, &mut self.toast_manager, &mut self.update_manager),
             }
         });
 
         // 公告窗口单独一个系统窗口，每帧都得注册一次
         self.about.render_notes_window(ui.ctx());
+        // 启动提醒弹窗（有新公告时才有）
+        self.notice
+            .render_popup(ui.ctx(), &mut self.smp_config, &mut self.toast_manager);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -1,0 +1,23 @@
+{
+  "updated": "2027-01-02T00:30:00+08:00",
+  "notices": [
+    {
+      "id": "2027-01-02-notice-system",
+      "title": "公告系统上线",
+      "level": "info",
+      "time": "2027-01-02T00:30:00+08:00",
+      "body": "以后重要的通知会直接推到这里，不用再去翻 Releases 或 issue。\n\n- 每次打开软件都会自动拉一次；页面右上角的「刷新」也能手动拉\n- 读过的公告不再打扰，有未读时左侧「公告」旁边会带一个圆点\n- 不想被打断就在公告页关掉「启动时弹出新公告」，改成只在页面里看\n\n公告内容放在仓库的 `notice/notice.json` 里，改完推送就生效。",
+      "popup": true
+    },
+    {
+      "id": "2027-01-01-macos-beta",
+      "title": "macOS 版本开始测试",
+      "level": "warn",
+      "time": "2027-01-01T21:00:00+08:00",
+      "body": "SimpleLogin 现在能编出 macOS 的 `.app`（ad-hoc 签名、未公证），托盘、托盘状态、主题配色、更新检查都已经打通。\n\nmacOS 上客户端不会自行替换程序本体，检查到新版本会引导到官网下载。\n\n- 首次打开被 Gatekeeper 拦住时：右键 → 打开\n- 有问题请到 issue #30 反馈，附上版本号和日志",
+      "link": "https://github.com/xinghai-717/simpleLogin/issues/30",
+      "link_text": "打开 issue #30",
+      "popup": true
+    }
+  ]
+}

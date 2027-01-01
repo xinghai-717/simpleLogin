@@ -60,6 +60,40 @@ PCL 风格的下发 JSON：
 新格式没有签名字段，所以清单本身不验 Ed25519，完整性靠 HTTPS + 包体 SHA-256；下载下来以后照样比
 SHA-256 再替换、重启。
 
+## 公告
+
+客户端每次打开都会拉一次 `https://simplelogin.wrh6.qzz.io/notice.json`，离线时用上一次的缓存渲染，
+拉到新的就替换。公告内容以仓库里的 [`notice/notice.json`](notice/notice.json) 为准，改完推一次 master
+就生效（Worker 会带分钟级 cache buster 去取，不用等 CDN 缓存过期）；仓库那边读不到时，Worker 退回
+KV 里同名的 `notice` 备份，两边都没有就返回一块空公告板，客户端显示「暂时没有公告」。
+
+```json
+{
+  "updated": "2027-01-02T00:30:00+08:00",
+  "notices": [
+    {
+      "id": "2027-01-02-notice-system",
+      "title": "公告系统上线",
+      "level": "info",
+      "time": "2027-01-02T00:30:00+08:00",
+      "body": "Markdown 正文",
+      "link": "https://github.com/xinghai-717/simpleLogin",
+      "link_text": "查看详情",
+      "popup": true
+    }
+  ]
+}
+```
+
+- `id` 是「读过就不打扰」的依据，同一条公告不要改 id；不写会按时间和序号自动生成
+- `level` 取 `info` / `warn` / `critical`，只影响徽标颜色，不改排版
+- `time` 写 ISO 字符串（`2027-01-02T00:30:00+08:00`，时区可省略、按 UTC 算）或者 Unix 秒都行
+- `popup` 默认 `true`：新的公告会在启动时弹窗；置 `false` 就只在「公告」页里出现
+- `body` 按 Markdown 渲染，字段名也认 `content` / `text` / `markdown`
+
+「已读」只记在本地配置（`smp.toml` 的 `read_notices`），不上报；公告页里可以关掉「启动时弹出新公告」，
+关掉后只在左侧导航和页面上标未读。
+
 ## 认证
 
 大致是这样，细节在 `src/smp/client.rs`：

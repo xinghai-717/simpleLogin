@@ -6,6 +6,7 @@
  * GET /simplelogin.exe  -> 流式代理 GitHub Release 里的 exe（支持 Range / HEAD）
  * GET /cert/ban.json    -> 原样代理仓库里的证书黑名单 cert/ban.json
  * GET /cert/hwid.json   -> 原样代理仓库里的签发白名单 cert/hwid.json
+ * GET /notice.json      -> 客户端公告（仓库里的 notice/notice.json，KV 兜底）
  * POST /cert/report     -> 客户端检查更新时上报证书公开信息，落 KV
  * GET /cert             -> 证书工具首页：签发证书 + 查验证书，都在浏览器本地做，不用登录
  * GET /cert/admin       -> 证书后台（表格 + 树状图 + 详情抽屉），登录后可见
@@ -35,6 +36,13 @@ const DEFAULT_BAN_URL =
 // 允许签发 L2 的电脑白名单，改仓库里的 cert/hwid.json
 const DEFAULT_HWID_URL =
   'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/cert/hwid.json';
+
+// 客户端公告源，改公告就改仓库里的 notice/notice.json
+const DEFAULT_NOTICE_URL =
+  'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/notice/notice.json';
+
+// 仓库那边读不到公告时的 KV 备份（同一个 CERTS 命名空间，键就是这个名字）
+const NOTICE_BACKUP_KEY = 'notice';
 
 // 客户端按这个 key 取包，和 shipup 的 target triple 一致
 const TARGET = 'x86_64-pc-windows-msvc';
@@ -98,6 +106,8 @@ async function route(request, env, url, rid) {
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
       return proxyJsonSource(env, 'HWID_SOURCE_URL', DEFAULT_HWID_URL, '签发白名单', rid);
+    case '/notice.json':
+      return noticeJson(env, rid);
     case '/cert/report':
       if (request.method !== 'POST') {
         logWarn('cert_report_wrong_method', { rid, method: request.method });
@@ -293,6 +303,76 @@ async function proxyJsonSource(env, envKey, defaultUrl, label, rid) {
     logError('source_fetch_failed', e, { rid, label, host });
     return json({ code: -1, message: `读取${label}失败: ${e.message}` }, 502);
   }
+}
+
+// ==========================================
+// 3.5 公告：GET /notice.json
+// ==========================================
+/**
+ * 客户端每次启动都来问一次，所以这里必须「永远返回得出一块公告板」：
+ *
+ * - 正常：把仓库里的 notice/notice.json 原样转出去。raw.githubusercontent 的 CDN
+ *   会缓存几分钟，所以带一个分钟级的 cache buster，改完文件一分钟内就能看到；
+ * - 仓库读不到（网络抖动 / 文件写坏了）：退回 KV 里的 notice 备份；
+ * - 连备份都没有：返回空公告板，客户端显示「暂时没有公告」，而不是弹一个报错。
+ *
+ * 传输失败一律 200：客户端不需要为一个公告去处理 5xx。
+ */
+async function noticeJson(env, rid) {
+  const sourceUrl = env.NOTICE_SOURCE_URL || DEFAULT_NOTICE_URL;
+  const host = safeHost(sourceUrl);
+  const bust = `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}v=${Math.floor(Date.now() / 60000)}`;
+
+  let text = '';
+  let status = 0;
+  try {
+    const resp = await fetch(bust, {
+      cf: { cacheTtl: 0, cacheEverything: false },
+      headers: { 'cache-control': 'no-cache' }
+    });
+    status = resp.status;
+    if (resp.ok) {
+      text = await resp.text();
+    } else {
+      logWarn('notice_source_bad_status', { rid, host, status });
+    }
+  } catch (e) {
+    logError('notice_source_fetch_failed', e, { rid, host });
+  }
+
+  if (text) {
+    try {
+      const parsed = JSON.parse(text);
+      const notices = Array.isArray(parsed)
+        ? parsed
+        : (parsed.notices || (parsed.data && parsed.data.notices) || []);
+      logInfo('notice_served', {
+        rid,
+        host,
+        source: 'repo',
+        count: Array.isArray(notices) ? notices.length : 0
+      });
+      return new Response(text, { status: 200, headers: jsonHeaders() });
+    } catch (e) {
+      // JSON 坏了别把坏内容发给客户端，直接走备份
+      logError('notice_source_bad_json', e, { rid, host, body: clip(text, 200) });
+    }
+  }
+
+  if (env.CERTS) {
+    try {
+      const backup = await env.CERTS.get(NOTICE_BACKUP_KEY);
+      if (backup) {
+        logWarn('notice_served_from_kv', { rid, host });
+        return new Response(backup, { status: 200, headers: jsonHeaders() });
+      }
+    } catch (e) {
+      logWarn('notice_kv_read_failed', { rid, error: e && e.message });
+    }
+  }
+
+  logWarn('notice_empty_board', { rid, host, status });
+  return json({ code: 0, notices: [], message: '暂无公告' });
 }
 
 // ==========================================
