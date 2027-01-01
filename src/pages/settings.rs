@@ -1030,7 +1030,7 @@ fn theme_label(t: AppTheme) -> &'static str {
         AppTheme::Dark => "暗色",
     }
 }
-const CHAIN_ACCENT: egui::Color32 = crate::theme::gh::colors(ui.ctx()).link;
+const CHAIN_ACCENT: egui::Color32 = egui::Color32::from_rgb(0x00, 0x55, 0xd5);
 const CHAIN_BANNED: egui::Color32 = egui::Color32::from_rgb(0xcf, 0x22, 0x2e);
 
 /// 「证书链」折叠：根在上逐级挂下来。
