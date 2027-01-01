@@ -155,11 +155,16 @@ jobs:
           echo "| 分支数 | $gh_heads | $sf_heads |"
           echo "| tag 数 | $gh_tags | $sf_tags |"
 
-          # SF 上多出来的分支只做提醒，不擅自删（要清就手动跑 prune）
+          # SF 上多出来的分支/tag 只做提醒，不擅自删（要清就手动跑 prune）
           extra=$(comm -13 <(git for-each-ref --format='%(refname)' refs/heads | sort) \
                            <(printf '%s\n' "$sf_refs" | awk '$2 ~ /^refs\/heads\//{print $2}' | sort) || true)
           if [ -n "$extra" ]; then
             echo "::warning::SF 上有 GitHub 没有的分支（未删除）：$(echo "$extra" | tr '\n' ' ')"
+          fi
+          extra_tags=$(comm -13 <(git for-each-ref --format='%(refname)' refs/tags | sort) \
+                                <(printf '%s\n' "$sf_refs" | awk '$2 ~ /^refs\/tags\// && $2 !~ /\^\{\}$/{print $2}' | sort) || true)
+          if [ -n "$extra_tags" ]; then
+            echo "::warning::SF 上有 GitHub 没有的 tag（未删除）：$(echo "$extra_tags" | tr '\n' ' ')"
           fi
 
           if [ "$gh_master" != "$sf_master" ]; then
