@@ -1,0 +1,56 @@
+name: pages
+
+# 官网（Custom Domain 那个 Worker 首页）的静态镜像：
+# 每次文案/样式/版本号变了就重新生成一份 index.html 发到 GitHub Pages，
+# 官方域名打不开时至少还能看到介绍和下载入口。
+on:
+  push:
+    branches: [master]
+    paths:
+      - "worker/src/site.js"
+      - "worker/src/page_base.js"
+      - "latest.json"
+      - "tools/build_pages.mjs"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+# Pages 部署需要的最小权限，多一个都不给
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 同一条分支上排队发，别让两次部署互相踩
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # 纯 Node 生成静态页，不装依赖，几秒搞定
+      - name: 生成静态镜像
+        run: node tools/build_pages.mjs
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

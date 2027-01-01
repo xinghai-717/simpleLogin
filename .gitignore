@@ -2,6 +2,8 @@
 /.idea
 /keys/*.key
 /dist
+# GitHub Pages 的静态镜像产物，由 tools/build_pages.mjs 生成
+/dist-pages
 # 本地签发的测试授权和 Python 缓存
 /tools/*.key
 __pycache__/

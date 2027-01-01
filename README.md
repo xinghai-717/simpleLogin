@@ -239,6 +239,16 @@ tools/         发布脚本与更新说明
 keys/          公钥（私钥本地保留）
 ```
 
+## 官网镜像
+
+官网本身跑在 Cloudflare Worker 上（`https://simplelogin.wrh6.qzz.io`，首页由 `worker/src/site.js` 渲染）。
+为了让官方域名万一被墙/被拦时还能看到介绍和下载，同一份首页会顺带发到 GitHub Pages：
+`tools/build_pages.mjs` 在 Actions 里直接把 `worker/src` 的样式和文案渲染成静态 `index.html`，
+下载键指向 GitHub Release 直链，证书工具、公告、更新清单这些依赖 KV 的入口一律指回官方域名。
+样式不另存一份——`pageCss()` 与镜像都从 `worker/src/page_base.js` 的 `PAGE_BASE_CSS` 取，改配色只改一处。
+
+开关在仓库 Settings → Pages，Source 选 GitHub Actions；工作流是 `.github/workflows/pages.yml`。
+
 ## 许可
 
 GPL-3.0，见 [LICENSE](LICENSE)。
