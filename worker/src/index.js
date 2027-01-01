@@ -81,16 +81,7 @@ export default {
     } catch (e) {
       // 兜底：handler 自己没接住的异常，响应里带 request_id，方便直接拿它搜日志
       logError('unhandled_exception', e, meta);
-      // 临时诊断：带 x-debug 头时把异常文本回传，定位完就删
-      res = json(
-        {
-          code: -1,
-          message: '服务端出错，已记录日志',
-          debug: request.headers.get('x-debug') ? String((e && e.message) || e) : undefined,
-          request_id: rid
-        },
-        500
-      );
+      res = json({ code: -1, message: '服务端出错，已记录日志', request_id: rid }, 500);
     }
 
     const ms = Date.now() - started;
@@ -120,7 +111,7 @@ async function route(request, env, url, rid, ctx) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, rid, ctx, '');
+      return proxyExe(request, env, rid, ctx, { tag: '', rev: '' });
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -153,11 +144,22 @@ async function route(request, env, url, rid, ctx) {
     case '/cert/list.json':
       return certListJson(env, request, rid);
     default: {
-      // 版本化下载地址：/exe/<sha 前 16 位>/simplelogin.exe。
-      // 版本写进路径而不是 query，是因为这个 zone 上 query 不参与缓存键
-      // （实测不同 ?v= 落在同一条缓存里），只有路径变了才真的换缓存
-      const m = url.pathname.match(/^\/exe\/([0-9a-zA-Z_.-]{6,64})\/simplelogin\.exe$/);
-      if (m) return proxyExe(request, env, rid, ctx, m[1]);
+      // 版本化下载地址：
+      //   /exe/<tag>/<sha 前 16 位>/simplelogin.exe   —— 清单用这个，内容钉死在某个 release
+      //   /exe/<sha 前 16 位>/simplelogin.exe         —— 老写法，等价于 latest
+      // tag 和 sha 都写进路径，边缘缓存自然按版本分开；query 在这个 zone 上
+      // 实测不参与缓存键，所以不能靠 ?v= 区分
+      const parts = url.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && parts.length <= 3 && parts[0] === 'exe'
+          && parts[parts.length - 1] === 'simplelogin.exe') {
+        const tag = parts.length === 3 ? parts[1] : '';
+        const rev = parts[parts.length - 2];
+        if (/^[vV]?[0-9A-Za-z._-]{1,32}$/.test(tag) || tag === '') {
+          if (/^[0-9A-Za-z._-]{6,64}$/.test(rev)) {
+            return proxyExe(request, env, rid, ctx, { tag, rev });
+          }
+        }
+      }
       logInfo('not_found', { rid, path: url.pathname, method: request.method });
       return new Response('Not Found', { status: 404 });
     }
@@ -249,7 +251,7 @@ async function pclManifest(env, rid) {
     version: String(manifest.version),
     sha256: sha,
     release_note: manifest.notes || '',
-    url: versionedAssetUrl(pkg.url, sha),
+    url: versionedAssetUrl(pkg.url, sha, String(manifest.version || '')),
     force_update: Boolean(manifest.force_update)
   };
 
@@ -271,7 +273,7 @@ async function pclManifest(env, rid) {
 
 // 下载地址指回本站时补上内容版本号：边缘缓存可以按版本长缓存，
 // 换版本会自动换 key，老客户端仍然只认 url 字段，不受影响
-function versionedAssetUrl(url, sha) {
+function versionedAssetUrl(url, sha, version) {
   const raw = String(url || '');
   if (!raw || !sha) return raw;
   let parsed;
@@ -282,8 +284,9 @@ function versionedAssetUrl(url, sha) {
   }
   if (parsed.hostname !== 'simplelogin.wrh6.qzz.io') return raw;
   if (parsed.pathname !== '/simplelogin.exe') return raw;
-  // 版本写进路径：这个 zone 上 query 不进缓存键，只有路径变了才换缓存
-  parsed.pathname = `/exe/${sha.slice(0, 16)}/simplelogin.exe`;
+  // 版本（tag + sha）都写进路径：分别钉住 release 和内容，边缘缓存按版本分开
+  const tag = version ? (/^v/i.test(version) ? version : `v${version}`) : '';
+  parsed.pathname = `${tag ? `/exe/${tag}` : '/exe'}/${sha.slice(0, 16)}/simplelogin.exe`;
   parsed.search = '';
   return parsed.toString();
 }
@@ -793,19 +796,24 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, rid, ctx, pathRev) {
+async function proxyExe(request, env, rid, ctx, version) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
 
   // 包地址带内容版本号（?v=<sha256 前 16 位>）时按版本长缓存边缘：
   // 同一个版本永远是同一份字节，换版本 manifest 会给新 key，不会把旧包发出去
-  // 版本号优先取路径里的（/exe/<sha>/simplelogin.exe），兼容老客户端带的 ?v=
-  const rev = String(pathRev || '').trim().slice(0, 64)
+  // 有 tag 就钉到具体那个 release 的资产，没有就取 latest
+  const tag = String((version && version.tag) || '').trim();
+  const rev = String((version && version.rev) || '').trim().slice(0, 64)
     || (new URL(request.url).searchParams.get('v') || '').trim().slice(0, 64);
   const ttl = rev ? EXE_CACHE_SECONDS : EXE_CACHE_SECONDS_SHORT;
-  // 子请求缓存键也按版本号分开，跟外层路径缓存对齐
-  const cacheKeyUrl = `https://${new URL(request.url).host}/__exe/${rev || 'latest'}`;
+  // 上游地址带上 tag：缓存是挂在上游 URL 上的，tag 变了地址就变，绝不会串版本
+  const upstreamUrl = tag
+    ? RELEASE_DIRECT_URL.replace('/latest/', `/${tag}/`)
+    : RELEASE_DIRECT_URL;
+  // 子请求缓存键再兜一层
+  const cacheKeyUrl = `https://${new URL(request.url).host}/__exe/${tag || 'latest'}-${rev || 'latest'}`;
   const edgeOpts = {
     cacheEverything: true,
     cacheKey: cacheKeyUrl,
@@ -835,7 +843,8 @@ async function proxyExe(request, env, rid, ctx, pathRev) {
     try {
       const hit = await cache.match(cacheKeyUrl);
       if (!hit) {
-        const selfWarmUrl = `https://${new URL(request.url).host}/exe/${rev}/simplelogin.exe`;
+        const warmPath = tag ? `/exe/${tag}/${rev}/simplelogin.exe` : `/exe/${rev}/simplelogin.exe`;
+        const selfWarmUrl = `https://${new URL(request.url).host}${warmPath}`;
         ctx.waitUntil(
           (async () => {
             // 打自己的版本化地址：走一遍正常的代理逻辑，让外层按路径的缓存也存下来；
@@ -858,7 +867,7 @@ async function proxyExe(request, env, rid, ctx, pathRev) {
 
   // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
   // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
-  let assetUrl = RELEASE_DIRECT_URL;
+  let assetUrl = upstreamUrl;
   let file = await fetchAsset(assetUrl);
   if (!file.ok && file.status !== 206) {
     logWarn('release_direct_failed', {
@@ -954,9 +963,6 @@ async function proxyExe(request, env, rid, ctx, pathRev) {
   outHeaders.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
   // 带版本号的地址内容不会变，让边缘和浏览器都长缓存；不带版本号的留短 TTL，
   // 免得下次发版时有人从缓存里下到旧包
-  // 标记这份响应是哪个版本、哪次请求生成的，用来核对边缘缓存有没有串版本
-  outHeaders.set('x-exe-rev', rev || 'latest');
-  outHeaders.set('x-exe-rid', rid);
   outHeaders.set(
     'Cache-Control',
     rev ? `public, max-age=${EXE_CACHE_SECONDS}, immutable` : `public, max-age=${EXE_CACHE_SECONDS_SHORT}`
