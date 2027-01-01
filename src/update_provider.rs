@@ -277,6 +277,10 @@ impl ReleaseProvider for PclProvider {
             .text()
             .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
 
+        // 不管这份清单签没签名，先把下载要用的字段记下来：
+        // 线上清单没有 sig，shipup 会回落静态端点，但包地址是同一个
+        remember_release_from_body(&body);
+
         manifest_from_json(&body)
     }
 
@@ -312,6 +316,8 @@ impl ReleaseProvider for PclProvider {
                 .text()
                 .await
                 .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
+
+            remember_release_from_body(&body);
 
             manifest_from_json(&body)
         })
@@ -389,6 +395,31 @@ fn remember_release(info: ReleaseInfo) {
 /// 取最近一次解析出来的清单细节；没有就是没解析过
 pub fn last_release() -> Option<ReleaseInfo> {
     release_slot().lock().ok().and_then(|slot| slot.clone())
+}
+
+/// 从清单正文里抠出「下载要用的那几个字段」并记住。
+///
+/// 线上 PCL 接口给的清单**没有签名**（私钥只在发布者本机，CI 与仓库都不碰，
+/// 所以走的是 shipup 回落静态端点的老路）。下载只需要 url / sha256 / size，
+/// 这里不管验签结论，先把能读出来的记下来；下载线程那边还会拿版本号跟
+/// shipup 报的版本对齐一次，对不上就不用这份细节。
+fn remember_release_from_body(body: &str) {
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(body) else {
+        return;
+    };
+    let Ok(raw) = read_raw_update(&root) else {
+        return;
+    };
+    if raw.url.trim().is_empty() {
+        return;
+    }
+    tracing::info!("清单细节已记录（自带下载器用）：{} {}", raw.version, raw.url);
+    remember_release(ReleaseInfo {
+        version: raw.version,
+        url: raw.url.trim().to_string(),
+        sha256: raw.sha256.trim().to_string(),
+        size: raw.size,
+    });
 }
 
 /// 拼出待签名文本。字段顺序固定，空值统一写 `-`
