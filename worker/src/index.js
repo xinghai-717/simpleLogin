@@ -785,7 +785,7 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, rid) {
+async function proxyExe(request, env, rid, ctx) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
