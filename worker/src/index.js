@@ -81,7 +81,16 @@ export default {
     } catch (e) {
       // 兜底：handler 自己没接住的异常，响应里带 request_id，方便直接拿它搜日志
       logError('unhandled_exception', e, meta);
-      res = json({ code: -1, message: '服务端出错，已记录日志', request_id: rid }, 500);
+      // 临时诊断：带 x-debug 头时把异常文本回传，定位完就删
+      res = json(
+        {
+          code: -1,
+          message: '服务端出错，已记录日志',
+          debug: request.headers.get('x-debug') ? String((e && e.message) || e) : undefined,
+          request_id: rid
+        },
+        500
+      );
     }
 
     const ms = Date.now() - started;
