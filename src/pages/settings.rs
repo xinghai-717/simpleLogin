@@ -643,8 +643,14 @@ impl SettingsPage {
         // --- 自动更新（只有 L3-Owner 授权能改）---
         let is_l3 = matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner);
         let mut auto_update = self.auto_update;
+        // 只有 Windows 有发布包、也只有 Windows 能安全替换自身二进制；
+        // macOS 的 .app 一替换就没有签名了，Linux 同理没发版，所以开关置灰
+        let can_self_update = cfg!(windows);
         let auto_resp = ui
-            .add_enabled(is_l3, egui::Checkbox::new(&mut auto_update, "自动更新"))
+            .add_enabled(
+                is_l3 && can_self_update,
+                egui::Checkbox::new(&mut auto_update, "自动更新"),
+            )
             .on_hover_text("勾选：发现新版本后自动后台下载并安装；取消：只提示有新版本，不下载");
         if auto_resp.changed() {
             self.auto_update = auto_update;
@@ -720,7 +726,13 @@ impl SettingsPage {
             .weak(),
         );
 
-        if !is_l3 {
+        if !can_self_update {
+            ui.label(
+                egui::RichText::new("当前平台没有发布包：只检查版本并提示，更新请到官网下载")
+                    .small()
+                    .weak(),
+            );
+        } else if !is_l3 {
             ui.label(
                 egui::RichText::new("自动更新与检查间隔需要 L3-Owner 授权才能修改：导入上级授权后可调")
                     .small()

@@ -362,15 +362,31 @@ impl AboutPage {
                     crate::theme::gh::colors(ui.ctx()).warn,
                     format!("发现新版本 v{version}"),
                 );
-                ui.label(
-                    egui::RichText::new("自动更新已关闭，需要手动更新。")
-                        .size(12.0)
-                        .weak(),
-                );
-                ui.add_space(6.0);
-                if ui.button("立即更新").clicked() {
-                    update_manager.state = UpdateState::Idle;
-                    update_manager.start_check(true, false);
+                if cfg!(windows) {
+                    ui.label(
+                        egui::RichText::new("自动更新已关闭，需要手动更新。")
+                            .size(12.0)
+                            .weak(),
+                    );
+                    ui.add_space(6.0);
+                    if ui.button("立即更新").clicked() {
+                        update_manager.state = UpdateState::Idle;
+                        update_manager.start_check(true, false);
+                    }
+                } else {
+                    // macOS / Linux 上更新包不覆盖自身：程序在 .app 里、
+                    // 也没有签名公证，直接替换二进制会更糟，一律引导去官网
+                    ui.label(
+                        egui::RichText::new("当前平台请到官网下载新版本，客户端不自行替换程序。")
+                            .size(12.0)
+                            .weak(),
+                    );
+                    ui.add_space(6.0);
+                    if ui.button("打开官网").clicked() {
+                        if let Err(e) = open::that(crate::update_provider::site_url()) {
+                            tracing::warn!("打开官网失败: {e}");
+                        }
+                    }
                 }
             }
             UpdateState::Error(e) => {

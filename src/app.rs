@@ -672,12 +672,15 @@ impl eframe::App for MyApp {
                     self.mark_update_checked();
                 }
                 UpdateState::Available { version } => {
-                    // 关掉自动更新后只提示，不下载
-                    tracing::info!("发现新版本 {version}，自动更新已关闭，仅提示");
-                    self.toast_manager.push(
-                        ToastLevel::Info,
-                        format!("发现新版本 {version}，自动更新已关闭，可在「关于」页手动更新"),
-                    );
+                    // Windows：自动更新被关掉了，只提示。
+                    // macOS / Linux：压根没有发布包，只能提示去官网下
+                    let msg = if cfg!(windows) {
+                        format!("发现新版本 {version}，自动更新已关闭，可在「关于」页手动更新")
+                    } else {
+                        format!("发现新版本 {version}，当前平台请到官网下载更新")
+                    };
+                    tracing::info!("{msg}");
+                    self.toast_manager.push(ToastLevel::Info, msg);
                     self.mark_update_checked();
                 }
                 UpdateState::Cancelled => {

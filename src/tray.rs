@@ -40,13 +40,18 @@ pub fn pump_gtk_events() {
 #[cfg(not(target_os = "linux"))]
 pub fn pump_gtk_events() {}
 
-/// 托盘源图：Linux 的 appindicator 吃 png 更稳，ico 里的多尺寸帧在部分实现上画不出来
-#[cfg(target_os = "linux")]
+/// 托盘源图：Linux 的 appindicator 吃 png 更稳，ico 里的多尺寸帧在部分实现上画不出来；
+/// macOS 的 NSStatusItem 也只认 RGBA，直接给 png 最省事
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const ICON_BYTES: &[u8] = include_bytes!("../assets/app.png");
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 const ICON_BYTES: &[u8] = include_bytes!("../assets/app.ico");
 
-/// 托盘图标是面板上的小图，太大反而会被裁掉或者干脆不显示
+/// 托盘图标是面板上的小图，太大反而会被裁掉或者干脆不显示。
+/// macOS 菜单栏高度只有 22pt 左右，给 32px 会被系统再缩一次，糊
+#[cfg(target_os = "macos")]
+const TRAY_ICON_SIZE: u32 = 22;
+#[cfg(not(target_os = "macos"))]
 const TRAY_ICON_SIZE: u32 = 32;
 
 fn load_icon() -> Result<tray_icon::Icon, Box<dyn std::error::Error>> {

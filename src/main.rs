@@ -67,11 +67,42 @@ fn make_app(
     single_instance: single_instance::Instance,
 ) -> eframe::AppCreator<'static> {
     Box::new(move |cc| {
+        // macOS 的 NSStatusItem 要 NSApplication 先就位，而 NSApplication 是
+        // eframe 在 run_native 里建的，之前那次提前创建注定失败。这里在 GUI
+        // 已经起来之后再补一次，成了就有菜单栏图标，不成也不影响主界面。
+        #[cfg(target_os = "macos")]
+        let tray_app = tray_app.or_else(|| match tray::TrayApp::new() {
+            Ok(tray) => {
+                if let Err(e) = tray.tray_icon.set_visible(true) {
+                    tracing::warn!("托盘图标显示失败：{e}");
+                }
+                tracing::info!("托盘已在 GUI 初始化后创建");
+                Some(Arc::new(tray))
+            }
+            Err(e) => {
+                tracing::warn!("托盘在 GUI 初始化后仍然创建失败：{e}（没有菜单栏图标，不影响使用）");
+                None
+            }
+        });
+
         Ok(Box::new(MyApp::new(cc, fonts, log_buffer, tray_app, single_instance)))
     })
 }
 
 fn main() {
+    // CI 冒烟用：只打印版本信息就退出，不碰 GUI / 单实例 / Keychain。
+    // macOS 产物是在 .app 里跑的，出问题时能不能起得来先看这一条
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!(
+            "SimpleLogin v{} ({}) · {}-{}",
+            simple_login::build_info::VERSION,
+            simple_login::build_info::build_label(),
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        );
+        return;
+    }
+
     // 单实例：已经有进程在跑，就通知它把窗口提到前面，本进程直接退出
     let single_instance = match single_instance::acquire() {
         single_instance::Acquire::First(instance) => instance,
@@ -126,6 +157,17 @@ fn main() {
     // Linux 上托盘依赖 libayatana-appindicator / GTK，缺了就不该整个程序起不来：
     // 没托盘顶多少个图标，直接 panic 等于软件打不开
     let cfg_at_start = simple_login::smp::load_config();
+
+    // macOS 上 NSStatusItem 必须在 NSApplication 起来之后建，而 NSApplication 是
+    // eframe 在 run_native 里建的。这个时间点建它会直接 panic，所以跳过，
+    // 交给 make_app 里「GUI 已经起来」那次机会
+    #[cfg(target_os = "macos")]
+    let tray_app: Option<Arc<tray::TrayApp>> = {
+        tracing::info!("macOS：托盘推迟到 GUI 初始化之后创建");
+        None
+    };
+
+    #[cfg(not(target_os = "macos"))]
     let tray_app = match tray::TrayApp::new() {
         Ok(tray) => {
             // 托盘图标常驻：建起来就显示，跟「最小化到托盘」开关无关
@@ -135,16 +177,11 @@ fn main() {
             Some(Arc::new(tray))
         }
         Err(e) => {
-            #[cfg(target_os = "linux")]
-            {
-                tracing::error!("系统托盘创建失败：{e}（多半是缺少 libayatana-appindicator3）");
-                eprintln!("系统托盘创建失败：{e}（多半是缺少 libayatana-appindicator3），将不带托盘继续运行");
-                None
-            }
-            #[cfg(not(target_os = "linux"))]
-            {
-                panic!("无法创建系统托盘: {e}");
-            }
+            // 托盘只是锦上添花，缺了不该让整个程序起不来：
+            // Linux 多半是缺 libayatana-appindicator3，macOS 是没在 .app 里跑 / 菜单栏被占满
+            tracing::error!("系统托盘创建失败：{e}");
+            eprintln!("系统托盘创建失败：{e}，本次不带托盘继续运行");
+            None
         }
     };
 

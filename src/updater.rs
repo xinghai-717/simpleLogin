@@ -129,6 +129,22 @@ fn get_manifest_url() -> &'static str {
     }
 }
 
+/// 清单源顺序：局域网镜像（2 秒短超时，不通就让位）→ 云端 PCL 接口。
+/// shipup 之后还会自己去试静态端点（老的 `last.json`）。
+fn manifest_sources() -> Vec<crate::update_provider::PclProvider> {
+    let mut sources = Vec::new();
+    if let Some(lan) = lan_manifest_url() {
+        tracing::info!("检查更新：局域网优先，先请求 {}", lan);
+        sources.push(
+            crate::update_provider::PclProvider::new(lan).with_timeout(Duration::from_secs(2)),
+        );
+    } else {
+        tracing::info!("局域网更新源已关闭，直接用云端");
+    }
+    sources.push(crate::update_provider::PclProvider::new(pcl_manifest_url()));
+    sources
+}
+
 pub fn run_update_worker(
     tx: std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: Arc<AtomicBool>,
@@ -156,6 +172,31 @@ pub fn run_update_worker(
     // 没证书、或证书已失效就直接跳过；网络失败也只是少一条记录，不影响更新
     crate::cert_report::report_if_licensed();
 
+    // 清单源顺序：局域网镜像（2 秒短超时）→ 云端 PCL 接口
+    let sources = manifest_sources();
+
+    // macOS / Linux 目前没有发布包：只报「有没有新版本」，不下载、不覆盖自己
+    if !cfg!(windows) {
+        let current = env!("CARGO_PKG_VERSION");
+        match crate::update_provider::fetch_remote_version(&sources) {
+            Ok(remote) if remote != current => {
+                tracing::info!("远端最新版本 {remote}（当前 {current}），本平台无发布包，提示手动更新");
+                let _ = tx.send(UpdateMessage::State(UpdateState::Available { version: remote }));
+            }
+            Ok(remote) => {
+                tracing::info!("已是最新版本 {remote}");
+                let _ = tx.send(UpdateMessage::State(UpdateState::UpToDate));
+            }
+            Err(e) => {
+                tracing::warn!("版本探测失败: {e}");
+                let _ = tx.send(UpdateMessage::State(UpdateState::Error(
+                    describe_update_error(&e),
+                )));
+            }
+        }
+        return;
+    }
+
     let builder = match Updater::builder().current_version(env!("CARGO_PKG_VERSION")) {
         Ok(b) => b,
         Err(e) => {
@@ -163,17 +204,7 @@ pub fn run_update_worker(
             return;
         }
     };
-    // 清单顺序：局域网镜像 → 云端 PCL 接口 → 老的 last.json（shipup 静态端点兜底）
-    // 局域网只在同一网段能用，所以给 2 秒短超时，不通就立刻让位，不拖住检查
-    let mut sources = Vec::new();
-    if let Some(lan) = lan_manifest_url() {
-        tracing::info!("检查更新：局域网优先，先请求 {}", lan);
-        sources.push(PclProvider::new(lan).with_timeout(Duration::from_secs(2)));
-    } else {
-        tracing::info!("局域网更新源已关闭，直接用云端");
-    }
     tracing::info!("云端清单 {}", pcl_manifest_url());
-    sources.push(PclProvider::new(pcl_manifest_url()));
     // 新格式没有签名字段，只能关掉清单验签，完整性靠包体 sha256
     let updater = match builder
         .provider(ChainProvider::new(sources))

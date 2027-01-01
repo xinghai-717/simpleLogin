@@ -119,11 +119,45 @@ py -3.13 tools\certchain_gui.py
 
 ## 编译
 
+### Windows
+
 需要 Rust 1.98 以上和 MSVC 工具链。
 
 ```
 cargo build --release --bin simple_login
 ```
+
+### macOS
+
+macOS 版现在能编能跑，但还没走签名公证，属于「自己用 / 内部分发」的状态。
+
+```
+cargo build --release --bin simple_login
+packaging/macos/make_app.sh target/release/simple_login dist
+open dist/SimpleLogin.app
+```
+
+打包脚本会用 `sips` + `iconutil` 从 `assets/app.png` 生成 `app.icns`，
+补 `Info.plist`，再做一次 ad-hoc 签名（`codesign --sign -`）。
+
+拿到别人给的 `.app` 时，第一次打开多半会被 Gatekeeper 拦下，解一下隔离属性：
+
+```
+xattr -dr com.apple.quarantine SimpleLogin.app
+```
+
+CI 每次 push 都会编 macOS 版（`Build Debug` 里的 `macos-debug` job），
+产物是 `simplelogin-debug-macos`，解开就是能双击的 `SimpleLogin.app`。
+
+几个和 Windows 不一样的地方：
+
+- **托盘**：macOS 的 NSStatusItem 要等 NSApplication 起来才能建，所以是
+  GUI 初始化之后再创建；建不出来只少个菜单栏图标，不影响主界面。
+- **密钥**：密码存 Keychain（服务名 `SimpleLogin`），第一次读写系统会弹授权框，
+  ad-hoc 签名能让它记住「是这个程序」，不然每次启动都问。
+- **更新**：清单里目前只有 Windows 的包，macOS 上检查更新只报版本、
+  引导去官网下载，绝不替换 `.app` 自身（一换签名就废了）。
+- **自启**：走 LaunchAgent，程序路径是 `.app/Contents/MacOS/simple_login`。
 
 发布分三步：改版本号、跑 Release 工作流、**在本机签清单**。
 

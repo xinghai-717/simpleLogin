@@ -69,9 +69,74 @@ pub fn pcl_manifest_url() -> &'static str {
     }
 }
 
+/// 官网地址（Worker 根路径），给「当前平台请到官网下载」这类提示用
+pub const SITE_URL: &str = "https://simplelogin.wrh6.qzz.io/";
+
+pub fn site_url() -> &'static str {
+    SITE_URL
+}
+
 pub struct PclProvider {
     url: String,
     timeout: Duration,
+}
+
+/// 只问「远端最新版本号」，不关心包里是什么。
+///
+/// 用来给没有发布包的平台（macOS / Linux）报版本：能提示用户有新版本，
+/// 但绝不下载、绝不覆盖自己的二进制。清单缺当前平台的包不算错，
+/// 所以这里自己解析原始 JSON，不走 `read_raw_update` 那套平台校验。
+pub fn fetch_remote_version(sources: &[PclProvider]) -> shipup::Result<String> {
+    let mut last_error: Option<shipup::UpdateError> = None;
+    for source in sources {
+        match fetch_version_from(source.url(), source.timeout) {
+            Ok(version) => return Ok(version),
+            Err(e) => {
+                tracing::warn!("版本探测失败（{}）：{}", source.url(), e);
+                last_error = Some(e);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| shipup::UpdateError::Network("没有可用的更新源".to_string())))
+}
+
+fn fetch_version_from(url: &str, timeout: Duration) -> shipup::Result<String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| shipup::UpdateError::Network(format!("创建 HTTP 客户端失败: {e}")))?;
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| shipup::UpdateError::Network(format!("请求 {url} 失败: {e}")))?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(shipup::UpdateError::HttpStatus {
+            status_code: status.as_u16(),
+            message: format!("更新清单接口返回 {status}"),
+        });
+    }
+    let body = resp
+        .text()
+        .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
+    let root: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| shipup::UpdateError::ManifestParse(format!("更新清单不是合法 JSON: {e}")))?;
+
+    // PCL 风格是 { code, data: { version } }，老格式是 { version }
+    let raw = root
+        .get("data")
+        .and_then(|d| d.get("version"))
+        .or_else(|| root.get("version"))
+        .map(json_to_text)
+        .unwrap_or_default();
+    let version = raw.trim().trim_start_matches(['v', 'V']).to_string();
+    if version.is_empty() {
+        return Err(shipup::UpdateError::ManifestParse(
+            "更新清单缺少 version".to_string(),
+        ));
+    }
+    Ok(version)
 }
 
 impl PclProvider {
@@ -369,11 +434,16 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
             .get("packages")
             .and_then(|v| v.as_object())
             .ok_or_else(|| shipup::UpdateError::ManifestParse("更新清单缺少 packages".to_string()))?;
+        // 只认当前平台的包。以前这里会退而求其次拿「第一个包」，
+        // 结果 macOS / Linux 版本会去下载 Windows 的 exe 把自己覆盖掉
         let target = shipup::current_target_triple();
         let pkg = packages
             .get(target)
-            .or_else(|| packages.values().next())
-            .ok_or_else(|| shipup::UpdateError::ManifestParse("更新清单里没有可用的包".to_string()))?;
+            .ok_or_else(|| {
+                shipup::UpdateError::ManifestParse(format!(
+                    "更新清单里没有当前平台（{target}）的包，请手动到官网下载"
+                ))
+            })?;
 
         let url = pkg.get("url").map(json_to_text).unwrap_or_default().trim().to_string();
         if url.is_empty() {
