@@ -21,6 +21,7 @@
 import { ED25519_SOURCE } from './client_ed25519.js';
 import { CERTLIB_SOURCE } from './client_certs.js';
 import { CERT_HOME_CSS, CERT_HOME_UI_JS } from './cert_home.js';
+import { SITE_CSS, siteBody } from './site.js';
 import { newRid, reqMeta, maskIp, logInfo, logWarn, logError } from './log.js';
 
 // 清单数据源，默认走 GitHub raw，避免 Worker 反向请求同 zone 域名
@@ -78,6 +79,9 @@ export default {
 
 async function route(request, env, url, rid) {
   switch (url.pathname) {
+    case '/':
+    case '/index.html':
+      return sitePage(env, rid);
     case '/last.json':
       return proxyManifest(env, rid);
     case '/simple_login':
@@ -111,6 +115,35 @@ async function route(request, env, url, rid) {
       logInfo('not_found', { rid, path: url.pathname, method: request.method });
       return new Response('Not Found', { status: 404 });
   }
+}
+
+// ==========================================
+// 0. 官网首页（GET /）
+// ==========================================
+/**
+ * 顺手把最新版本号印在首屏，清单拉不到就只留下载按钮，别为了官网把页面搞成 502。
+ */
+async function sitePage(env, rid) {
+  const meta = {};
+  try {
+    const { text, error } = await fetchManifestText(env, rid);
+    if (!error && text) {
+      const manifest = JSON.parse(text);
+      meta.version = manifest.version || '';
+      meta.notes = String(manifest.notes || '').split('\n')[0].slice(0, 48);
+      const packages = manifest.packages || {};
+      const pkg = packages[TARGET] || Object.values(packages)[0];
+      meta.sha = pkg && pkg.checksum ? String(pkg.checksum).replace(/^sha256:/i, '') : '';
+    }
+  } catch (e) {
+    logWarn('site_manifest_unavailable', { rid, error: e && e.message });
+  }
+
+  const html = `${pageHead('SimpleLogin · 校园网登录助手')}
+${siteBody(meta)}
+</body>
+</html>`;
+  return new Response(html, { status: 200, headers: htmlHeaders() });
 }
 
 // ==========================================
@@ -1205,6 +1238,7 @@ function pageCss() {
     .node { opacity: 1; transform: none; }
   }
   ${CERT_HOME_CSS}
+  ${SITE_CSS}
   `;
 }
 
