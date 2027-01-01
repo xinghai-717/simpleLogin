@@ -1,0 +1,35 @@
+name: wiki-probe
+
+# 一次性探测：SourceForge 的 REST API 在 GitHub Actions 里能不能通
+# （Site 前面挂着 Cloudflare 的 JS 挑战，本机 curl 一直是 403）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 探测 SF REST / wiki
+        env:
+          SF_TOKEN: ${{ secrets.SOURCEFORGE_API_TOKEN }}
+        run: |
+          echo "token 长度: ${#SF_TOKEN}"
+          for url in \
+            "https://sourceforge.net/rest/p/simplelogin" \
+            "https://sourceforge.net/rest/p/simplelogin/wiki/" \
+            "https://sourceforge.net/p/simplelogin/wiki/" ; do
+            echo "--- $url"
+            code=$(curl -sS -o /tmp/body -w "%{http_code}" -m 30 -A "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36" \
+              -H "Accept: application/json" "$url" || echo "000")
+            echo "status=$code bytes=$(wc -c < /tmp/body)"
+            head -c 200 /tmp/body; echo
+          done
+          echo "--- 带 token 再试一次 wiki"
+          code=$(curl -sS -o /tmp/body2 -w "%{http_code}" -m 30 -A "Mozilla/5.0" \
+            -H "Authorization: Bearer $SF_TOKEN" -H "Accept: application/json" \
+            "https://sourceforge.net/rest/p/simplelogin/wiki/" || echo "000")
+          echo "status=$code bytes=$(wc -c < /tmp/body2)"
+          head -c 300 /tmp/body2; echo
