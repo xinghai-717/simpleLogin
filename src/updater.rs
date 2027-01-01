@@ -5,19 +5,6 @@ use std::time::Duration;
 use crate::update_manager::{InstallStage, UpdateMessage, UpdateState, UpdateTestMode};
 use crate::update_provider::{lan_manifest_url, pcl_manifest_url, test_manifest_url, ChainProvider, PclProvider};
 
-/// 分片并发下载的并发连接数
-///
-/// 每片都要先付一次固定首字节时间（实测约 1.3~1.4 秒，主要是云端去 GitHub 建连取流），
-/// 所以并发要够多才摊得平这个开销。实测 37 MB 整包（云端 Worker）：
-/// 单流 6.7 MB/s、4 路 4 MiB 只有 4.4、8 路 8 MiB 到 10.1。取 8 路。
-const CHUNK_CONCURRENCY: usize = 8;
-
-/// 单个分片的字节数
-///
-/// 片太小是负优化：4 MiB 的片传输本身只要 0.5 秒，却要先等 1.4 秒首字节。
-/// 8 MiB 能把首字节开销摊到 25% 左右；再大则切片变少、进度变粗（37 MB 只切 5 片）。
-const CHUNK_SIZE: usize = 8 * 1024 * 1024;
-
 /// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
 static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -180,14 +167,13 @@ fn build_updater(sources: Vec<PclProvider>, force_any_version: bool) -> shipup::
         .manifest_url(get_manifest_url(force_any_version))
         .public_key(include_str!(".././keys/ed25519.pub"))
         // reqwest 的 timeout 是整个请求的总时长（含读完响应体），不是空闲超时。
-        // 分片把单个请求缩到 4 MiB，但极慢的网下仍可能超过 30 秒；留 120 秒，
-        // 40 KB/s 也能下完一片。清单请求自己另有更短的超时，不受这里影响
-        .timeout(Duration::from_secs(120))
+        // 单流下一个 37 MB 的包按 300 KB/s 也要两分钟，留 600 秒，弱网别被腰斩
+        .timeout(Duration::from_secs(600))
         .dangerous_insecure_transport_protocol(true)
-        // 方案 A：分片并发下载。shipup 自带 Range 探测，服务端不支持会自动退回单流
-        .chunked_download(true)
-        .chunked_concurrency(CHUNK_CONCURRENCY)
-        .chunk_size(CHUNK_SIZE);
+        // 单流下载，不切分片：分片走的是 Range/206，边缘缓存不吃 206，
+        // 只有整包 GET 才能命中缓存。实测 8 路分片在缓存冷的 PoP 上
+        // 反而比单流慢一个量级，所以这里老老实实整包下
+        .chunked_download(false);
 
     if force_any_version {
         // release 包不该有这条路：只在 debug 构建里生效
@@ -264,11 +250,7 @@ pub fn run_update_worker(
     if test_mode.is_none() {
         tracing::info!("云端清单 {}", pcl_manifest_url());
     }
-    tracing::info!(
-        "下载策略：{} 路分片并发 / 单片 {} KiB",
-        CHUNK_CONCURRENCY,
-        CHUNK_SIZE / 1024
-    );
+    tracing::info!("下载策略：单流整包（靠云端边缘缓存加速，不走 Range 分片）");
     let updater = match build_updater(sources, test_mode.is_some()) {
         Ok(u) => u,
         Err(e) => {
@@ -411,7 +393,7 @@ fn event_forwarder(tx: std::sync::mpsc::Sender<UpdateMessage>) -> impl FnMut(Upd
 /// 强制测试用：只下载并校验，把结果报给界面，然后删掉临时包。
 ///
 /// 这条路的用处是**在不替换自己**的前提下验证整条下载链路：清单解析、
-/// 大小字段、Range 探测、分片并发、sha256 校验。真正的安装覆盖另外再点一次。
+/// 大小字段、Range 探测、sha256 校验。真正的安装覆盖另外再点一次。
 fn run_download_only_test(
     tx: &std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: &Arc<AtomicBool>,
@@ -475,7 +457,7 @@ fn run_download_only_test(
 
 /// 命令行自检：不出界面跑一遍「检查 → 下载 → 校验」，把速度打到 stdout。
 ///
-/// 只在 debug 构建里编进去。CI 上没法点 GUI，验证分片并发真的生效就靠它
+/// 只在 debug 构建里编进去。CI 上没法点 GUI，验证下载链路就靠它
 /// （`simple_login.exe --update-selftest`）；`--update-selftest-install` 连安装一起跑。
 #[cfg(debug_assertions)]
 pub fn run_update_selftest(install: bool) -> i32 {
@@ -483,11 +465,7 @@ pub fn run_update_selftest(install: bool) -> i32 {
     println!("== 更新系统自检 ==");
     println!("当前版本 {}", env!("CARGO_PKG_VERSION"));
     println!("清单地址 {url}");
-    println!(
-        "下载策略 {} 路分片并发 / 单片 {} KiB",
-        CHUNK_CONCURRENCY,
-        CHUNK_SIZE / 1024
-    );
+    println!("下载策略 单流整包（云端边缘缓存命中时最快）");
 
     let sources = vec![PclProvider::new(url)];
     let updater = match build_updater(sources, true) {

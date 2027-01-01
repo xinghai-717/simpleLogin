@@ -111,7 +111,7 @@ async function route(request, env, url, rid, ctx) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, rid, ctx, { tag: '', rev: '' });
+      return proxyExe(request, env, rid, { tag: '', rev: '' });
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -156,7 +156,7 @@ async function route(request, env, url, rid, ctx) {
         const rev = parts[parts.length - 2];
         if (/^[vV]?[0-9A-Za-z._-]{1,32}$/.test(tag) || tag === '') {
           if (/^[0-9A-Za-z._-]{6,64}$/.test(rev)) {
-            return proxyExe(request, env, rid, ctx, { tag, rev });
+            return proxyExe(request, env, rid, { tag, rev });
           }
         }
       }
@@ -794,7 +794,7 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, rid, ctx, version) {
+async function proxyExe(request, env, rid, version) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
@@ -834,34 +834,6 @@ async function proxyExe(request, env, rid, ctx, version) {
       return fetch(url, { headers: fwd, redirect: 'follow' });
     }
   };
-
-  // 边缘还没有整包时预热一份：客户端分片下的是 206，不会被缓存，
-  // 只有整包进缓存之后，后面的分片才能直接从边缘切（实测可行）
-  if (rev && request.method === 'GET' && ctx && !request.headers.get('x-warm')) {
-    try {
-      const hit = await cache.match(cacheKeyUrl);
-      if (!hit) {
-        const warmPath = tag ? `/exe/${tag}/${rev}/simplelogin.exe` : `/exe/${rev}/simplelogin.exe`;
-        const selfWarmUrl = `https://${new URL(request.url).host}${warmPath}`;
-        ctx.waitUntil(
-          (async () => {
-            // 打自己的版本化地址：走一遍正常的代理逻辑，让外层按路径的缓存也存下来；
-            // 带上 x-warm 防止再触发一次预热（无兔子洞）
-            const warm = await fetch(selfWarmUrl, {
-              headers: { 'x-warm': '1' },
-              cf: { cacheEverything: true, cacheKey: cacheKeyUrl, cacheTtl: ttl }
-            });
-            if (!warm.ok) return;
-            // 必须把 body 读干净，否则边缘只会存下一个残缺对象
-            await warm.arrayBuffer();
-            logInfo('exe_cache_warmed', { rid, rev, bytes: warm.headers.get('content-length') });
-          })().catch((e) => logWarn('exe_cache_warm_failed', { rid, rev, error: e && e.message }))
-        );
-      }
-    } catch (e) {
-      logWarn('exe_cache_lookup_failed', { rid, error: e && e.message });
-    }
-  }
 
   // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
   // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
