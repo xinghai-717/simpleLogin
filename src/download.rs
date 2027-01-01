@@ -370,8 +370,14 @@ pub fn install(downloaded: &Path) -> Result<(), String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "simplelogin.exe".to_string());
-    let backup = current.with_file_name(format!("{name}.old"));
+
+    // 上一次留下的 .old 可能还被杀软/系统占着删不掉，那就换个带 pid 的名字，别卡在这一步
+    let mut backup = current.with_file_name(format!("{name}.old"));
     let _ = fs::remove_file(&backup);
+    if backup.exists() {
+        backup = current.with_file_name(format!("{name}.{}.old", std::process::id()));
+        let _ = fs::remove_file(&backup);
+    }
 
     fs::rename(&current, &backup).map_err(|e| format!("备份当前程序失败：{e}"))?;
 

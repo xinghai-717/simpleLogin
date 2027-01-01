@@ -92,6 +92,34 @@ pub fn cleanup_partial_downloads() {
         }
     }
 
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            // 自带下载器装完留下的旧版本备份：`simplelogin.exe.old` / `simplelogin.exe.<pid>.old`。
+            // 新版本已经跑起来了，这个 37 MB 的备份留着没用
+            let exe_name = exe
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if let Ok(entries) = std::fs::read_dir(dir) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let is_own_backup = !exe_name.is_empty()
+                        && name.starts_with(&format!("{exe_name}."))
+                        && name.ends_with(".old");
+                    if is_own_backup {
+                        match std::fs::remove_file(entry.path()) {
+                            Ok(_) => {
+                                tracing::info!("已清理旧版本备份: {}", name);
+                                removed += 1;
+                            }
+                            Err(e) => tracing::warn!("清理旧版本备份失败 {}: {e}", name),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     if let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
