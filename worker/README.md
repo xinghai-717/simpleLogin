@@ -7,9 +7,10 @@
 
 | 路径 | 作用 |
 | --- | --- |
+| `GET /` | 官网首页：介绍 + 下载入口 + 最新版本信息（清单拉不到时只留下载按钮） |
 | `GET /last.json` | 原样代理仓库根目录的 `latest.json`（回落清单） |
 | `GET /simple_login` | 把 `latest.json` 翻成 PCL 风格的 `{ code, data }` |
-| `GET /simplelogin.exe` | 流式代理最新 Release 里的 exe，支持 Range / HEAD |
+| `GET /simplelogin.exe` | 流式代理最新 Release 里的 exe，支持 Range / HEAD；先打不需要 token 的 `releases/latest/download` 直链，不通才回落 GitHub API |
 | `GET /cert/ban.json` | 原样代理仓库根的 `cert/ban.json`（证书黑名单） |
 | `GET /cert/hwid.json` | 原样代理仓库根的 `cert/hwid.json`（允许签发 L2 的电脑白名单） |
 | `POST /cert/report` | 客户端检查更新时上报本机证书的公开信息，写进 KV |

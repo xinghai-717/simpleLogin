@@ -39,6 +39,12 @@ const DEFAULT_HWID_URL =
 // 客户端按这个 key 取包，和 shipup 的 target triple 一致
 const TARGET = 'x86_64-pc-windows-msvc';
 
+// 发布所在仓库，以及「latest/download」那种不需要 API 的直链
+const RELEASE_REPO = 'xinghai-717/simpleLogin';
+const RELEASE_ASSET = 'simplelogin.exe';
+const RELEASE_DIRECT_URL =
+  `https://github.com/${RELEASE_REPO}/releases/latest/download/${RELEASE_ASSET}`;
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -290,47 +296,6 @@ async function proxyExe(request, env, rid) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
-  let assetUrl = '';
-
-  let cached = await cache.match(cacheKey);
-  if (cached) {
-    assetUrl = await cached.text();
-  } else {
-    const resp = await fetch('https://api.github.com/repos/xinghai-717/simpleLogin/releases/latest', {
-      headers: {
-        'User-Agent': 'Cloudflare-Worker-Update-Proxy',
-        'Accept': 'application/vnd.github.v3+json',
-        'Authorization': `Bearer ${env.GITHUB_TOKEN}`
-      }
-    });
-    if (!resp.ok) {
-      const body = await readTextSafe(resp);
-      logError('release_api_failed', null, {
-        rid,
-        status: resp.status,
-        has_token: Boolean(env.GITHUB_TOKEN),
-        body: clip(body, 300)
-      });
-      return new Response(`GitHub API Error: ${resp.status} - ${body}`, { status: 502 });
-    }
-    const data = await resp.json();
-    const asset = (data.assets || []).find((a) => a.name === 'simplelogin.exe');
-    if (!asset) {
-      logError('release_asset_missing', null, {
-        rid,
-        tag: data.tag_name,
-        assets: (data.assets || []).map((a) => a.name).slice(0, 8)
-      });
-      return new Response('Release 里没有 simplelogin.exe', { status: 502 });
-    }
-    assetUrl = asset.browser_download_url;
-    await cache.put(
-      cacheKey,
-      new Response(assetUrl, {
-        headers: { 'Cache-Control': 'max-age=60' }
-      })
-    );
-  }
 
   const fwd = new Headers();
   for (const h of ['range', 'if-range', 'if-none-match', 'if-modified-since']) {
@@ -338,7 +303,64 @@ async function proxyExe(request, env, rid) {
     if (v) fwd.set(h, v);
   }
 
-  const file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
+  // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
+  // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
+  let assetUrl = RELEASE_DIRECT_URL;
+  let file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
+  if (!file.ok && file.status !== 206) {
+    logWarn('release_direct_failed', {
+      rid,
+      status: file.status,
+      host: safeHost(assetUrl),
+      fallback: 'github_api'
+    });
+    assetUrl = '';
+  }
+
+  // 直链不通（私有仓库/资产改名）再回落到 API 解析真实地址，结果缓存一分钟
+  if (!assetUrl) {
+    let cached = await cache.match(cacheKey);
+    if (cached) {
+      assetUrl = await cached.text();
+    } else {
+      const resp = await fetch(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`, {
+        headers: {
+          'User-Agent': 'Cloudflare-Worker-Update-Proxy',
+          'Accept': 'application/vnd.github.v3+json',
+          'Authorization': `Bearer ${env.GITHUB_TOKEN}`
+        }
+      });
+      if (!resp.ok) {
+        const body = await readTextSafe(resp);
+        logError('release_api_failed', null, {
+          rid,
+          status: resp.status,
+          has_token: Boolean(env.GITHUB_TOKEN),
+          body: clip(body, 300)
+        });
+        return new Response(`GitHub API Error: ${resp.status} - ${body}`, { status: 502 });
+      }
+      const data = await resp.json();
+      const asset = (data.assets || []).find((a) => a.name === RELEASE_ASSET);
+      if (!asset) {
+        logError('release_asset_missing', null, {
+          rid,
+          tag: data.tag_name,
+          assets: (data.assets || []).map((a) => a.name).slice(0, 8)
+        });
+        return new Response('Release 里没有 simplelogin.exe', { status: 502 });
+      }
+      assetUrl = asset.browser_download_url;
+      await cache.put(
+        cacheKey,
+        new Response(assetUrl, {
+          headers: { 'Cache-Control': 'max-age=60' }
+        })
+      );
+    }
+  }
+
+  file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
   if (!file.ok && file.status !== 206) {
     logError('release_download_failed', null, {
       rid,
