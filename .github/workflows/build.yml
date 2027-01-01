@@ -152,6 +152,10 @@ jobs:
     # 产物是 ad-hoc 签名的 debug 版 .app，用来验证适配，不是正式发布包。
     if: github.event_name != 'pull_request'
     runs-on: macos-latest
+    # 放在 job 级别：打包脚本要拿它写进 Info.plist，之前只在编译那一步 export，
+    # 结果 .app 里的 commit 一直是 local
+    env:
+      SIMPLELOGIN_BUILD_SHA: ${{ github.sha }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -174,7 +178,6 @@ jobs:
 
       - name: 编译 debug
         run: |
-          export SIMPLELOGIN_BUILD_SHA="${{ github.sha }}"
           export SIMPLELOGIN_BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
           cargo build --locked --bins
 
