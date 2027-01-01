@@ -891,7 +891,7 @@ function pageCss() {
   @keyframes draw { to { stroke-dashoffset: 0; } }
   .edge.hl-edge { stroke: var(--primary); stroke-width: 1.9; }
   .node {
-    position: absolute; width: 218px; height: 78px; padding: 11px 13px;
+    position: absolute; width: 218px; height: 92px; padding: 13px 13px 12px;
     border: 1px solid var(--hairline); border-radius: 8px; background: var(--canvas);
     cursor: pointer;
     opacity: 0;
@@ -1256,7 +1256,7 @@ window.__CERT_DATA__ = ${dataJson};
       ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   }
 
-  var NODE_W = 218, NODE_H = 78, GAP_X = 28, GAP_Y = 96;
+  var NODE_W = 218, NODE_H = 92, GAP_X = 28, GAP_Y = 104;
   var body = document.body;
   var stage = document.getElementById('stage');
   var edges = document.getElementById('edges');
