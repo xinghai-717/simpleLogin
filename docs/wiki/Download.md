@@ -11,7 +11,7 @@
 
 文件名就是 `simplelogin.exe`，**单文件、免安装、绿色版**，放桌面、放 U 盘、放任何目录都能跑。体积约 37 MB（自带运行时，不需要另装 .NET 或 VC 运行库）。
 
-调试版发在 SourceForge 的文件库：<https://sourceforge.net/projects/simplelogin/files/Debug/Windows/>，文件名形如 `simplelogin_debug_2027_01_02_17_30.exe`（每次构建按北京时间精确到分钟，不会互相覆盖），日志更啰嗦，日常用正式版就行。
+调试版发在 SourceForge 的文件库：<https://sourceforge.net/projects/simplelogin/files/Debug/>，按平台分 `Windows` / `Linux` / `macOS` 三个目录，Windows 文件名形如 `simplelogin_debug_2027_01_02_17_30.exe`（每次构建按北京时间精确到分钟，不会互相覆盖），日志更啰嗦，日常用正式版就行。
 
 ## 系统要求
 

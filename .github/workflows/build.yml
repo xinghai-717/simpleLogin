@@ -90,107 +90,101 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-sf-debug:
-    name: 上传 Windows debug 到 SourceForge
+  publish-frs-windows:
+    name: 上传 debug 到 FRS（Windows）
     needs: windows-debug
     # PR 上的构建是给别人看代码用的，不往公共站点丢二进制
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    env:
-      SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
-      SF_PROJECT: simplelogin
-      # FRS（文件发布库）用 <用户名>,<项目名> 登录，路径是 /home/pfs/project/<项目>/...
-      SF_FRS_HOST: frs.sourceforge.net
-      SF_DEBUG_PATH: /home/pfs/project/simplelogin/Debug/Windows
     steps:
-      - name: 取回 Windows 产物
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
         with:
           name: simplelogin-debug-x64
           path: dist
 
-      - name: 检查凭据
-        id: cred
+      - id: cred
         env:
           SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
         run: |
           if [ -z "$SF_KEY" ]; then
-            echo "::notice::没有 SOURCEFORGE_SSH_KEY，跳过 debug 上传"
             echo "have=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::没有 SOURCEFORGE_SSH_KEY，跳过 FRS 上传"
           else
             echo "have=1" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 配置 SSH
-        if: steps.cred.outputs.have == '1'
+      - if: steps.cred.outputs.have == '1'
+        uses: ./.github/actions/sf-frs-upload
+        with:
+          ssh_key: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+          user: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
+          remote_path: /home/pfs/project/simplelogin/Debug/Windows
+
+  publish-frs-linux:
+    name: 上传 debug 到 FRS（Linux）
+    needs: linux-debug
+    # PR 上的构建是给别人看代码用的，不往公共站点丢二进制
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: simplelogin-debug-linux
+          path: dist
+
+      - id: cred
         env:
           SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
         run: |
-          set -euo pipefail
-          mkdir -p ~/.ssh && chmod 700 ~/.ssh
-          printf '%s' "$SF_KEY" > ~/.ssh/sf_web
-          [ -n "$(tail -c1 ~/.ssh/sf_web)" ] && printf '\n' >> ~/.ssh/sf_web
-          chmod 600 ~/.ssh/sf_web
-          ssh-keygen -lf <(ssh-keygen -y -f ~/.ssh/sf_web)
+          if [ -z "$SF_KEY" ]; then
+            echo "have=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::没有 SOURCEFORGE_SSH_KEY，跳过 FRS 上传"
+          else
+            echo "have=1" >> "$GITHUB_OUTPUT"
+          fi
 
-          # SourceForge 官方公布的主机指纹（2026-12 实测一致）
-          cat > ~/.ssh/known_hosts <<'EOF'
-          frs.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
-          frs.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
-          frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
-          web.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
-          web.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
-          web.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
-          EOF
-          chmod 600 ~/.ssh/known_hosts
+      - if: steps.cred.outputs.have == '1'
+        uses: ./.github/actions/sf-frs-upload
+        with:
+          ssh_key: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+          user: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
+          remote_path: /home/pfs/project/simplelogin/Debug/Linux
 
-      - name: 诊断远端目录
-        if: steps.cred.outputs.have == '1'
-        continue-on-error: true
+  publish-frs-macos:
+    name: 上传 debug 到 FRS（macOS）
+    needs: macos-debug
+    # PR 上的构建是给别人看代码用的，不往公共站点丢二进制
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.build_macos == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: simplelogin-debug-macos
+          path: dist
+
+      - id: cred
+        env:
+          SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
         run: |
-          SSH_CMD="ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-          for path in /home/pfs/project/simplelogin /home/pfs/project/simplelogin/Debug /home/pfs/project/simplelogin/Debug/Windows; do
-            echo "── $path"
-            rsync --list-only -e "$SSH_CMD" "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$path" 2>&1 | head -15 || true
-          done
+          if [ -z "$SF_KEY" ]; then
+            echo "have=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::没有 SOURCEFORGE_SSH_KEY，跳过 FRS 上传"
+          else
+            echo "have=1" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: 上传 exe 到 FRS
-        if: steps.cred.outputs.have == '1'
-        run: |
-          set -uo pipefail
-          ls -lh dist
-          SSH_CMD="ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
-          # SourceForge 的 rsync 包装器只放行少数据项：--mkpath / --chmod 之类的会被
-          # 直接拒掉（rsyncsh: rsync option not allowed）。所以这里只用 -avz，
-          # 目标目录必须已经存在（最后一级可以由 rsync 自己建，父级建不了）。
-          for dest in \
-            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH/" \
-            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH" \
-            "$SF_USER@$SF_FRS_HOST:$SF_DEBUG_PATH/"; do
-            echo "── 尝试 $dest"
-            if rsync -avz -e "$SSH_CMD" dist/ "$dest"; then
-              echo "::notice::上传成功：$dest"
-              exit 0
-            fi
-            echo "   失败，换下一种写法"
-          done
-          echo "::error::上传失败。可能是 Debug/Windows 目录还不存在（FRS 的目录要在 SourceForge 网页上先建），或 SOURCEFORGE_SSH_KEY 与账户上的公钥不配对"
-          exit 1
-
-      - name: 复核远端文件
-        if: steps.cred.outputs.have == '1'
-        run: |
-          set -uo pipefail
-          # FRS 是受限 shell（不让 ls），列目录只能借 rsync 的通道
-          for u in "$SF_USER,$SF_PROJECT@$SF_FRS_HOST" "$SF_USER@$SF_FRS_HOST"; do
-            echo "── $u"
-            if rsync --list-only \
-              -e "ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-              "$u:$SF_DEBUG_PATH"; then
-              break
-            fi
-          done
-          echo "::notice::文件发布页 https://sourceforge.net/projects/simplelogin/files/Debug/Windows/"
+      - if: steps.cred.outputs.have == '1'
+        uses: ./.github/actions/sf-frs-upload
+        with:
+          ssh_key: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+          user: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
+          remote_path: /home/pfs/project/simplelogin/Debug/macOS
 
   linux-debug:
     name: Linux x86_64-unknown-linux-gnu (debug)
@@ -237,26 +231,30 @@ jobs:
       - name: 整理产物并计算校验值
         run: |
           mkdir -p dist
-          cp target/debug/simple_login dist/simplelogin_debug
-          chmod +x dist/simplelogin_debug
-          hash=$(sha256sum dist/simplelogin_debug | cut -d' ' -f1)
-          size=$(stat -c%s dist/simplelogin_debug)
+          # 名字带北京时间到分钟，和 Windows 那侧保持一致的命名习惯
+          stamp=$(TZ=Asia/Shanghai date '+%Y_%m_%d_%H_%M')
+          bin="simplelogin_debug_$stamp"
+          cp target/debug/simple_login "dist/$bin"
+          chmod +x "dist/$bin"
+          hash=$(sha256sum "dist/$bin" | cut -d' ' -f1)
+          size=$(stat -c%s "dist/$bin")
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           {
             echo "profile: debug"
             echo "version: $ver"
             echo "commit: ${{ github.sha }}"
-            echo "sha256: $hash  simplelogin_debug  size=$size"
-          } > dist/SHA256.txt
-          cat dist/SHA256.txt
+            echo "built: $stamp (Asia/Shanghai)"
+            echo "sha256: $hash  $bin  size=$size"
+          } > "dist/SHA256_$stamp.txt"
+          cat "dist/SHA256_$stamp.txt"
 
       - name: 上传产物
         uses: actions/upload-artifact@v4
         with:
           name: simplelogin-debug-linux
           path: |
-            dist/simplelogin_debug
-            dist/SHA256.txt
+            dist/simplelogin_debug_*
+            dist/SHA256_*.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -317,15 +315,17 @@ jobs:
           hash=$(shasum -a 256 dist/SimpleLogin.app/Contents/MacOS/simple_login | cut -d' ' -f1)
           size=$(stat -f%z dist/SimpleLogin.app/Contents/MacOS/simple_login)
           ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          stamp=$(TZ=Asia/Shanghai date '+%Y_%m_%d_%H_%M')
           {
             echo "profile: debug"
             echo "version: $ver"
             echo "commit: ${{ github.sha }}"
+            echo "built: $stamp (Asia/Shanghai)"
             echo "sha256: $hash  simple_login  size=$size"
             echo "说明: ad-hoc 签名的未公证 .app，首次运行前执行 xattr -dr com.apple.quarantine SimpleLogin.app"
-          } > dist/SHA256.txt
-          cat dist/SHA256.txt
-          ditto -c -k --keepParent dist/SimpleLogin.app dist/SimpleLogin-macos-debug.zip
+          } > "dist/SHA256_$stamp.txt"
+          cat "dist/SHA256_$stamp.txt"
+          ditto -c -k --keepParent dist/SimpleLogin.app "dist/simplelogin_debug_macos_$stamp.zip"
           ls -lh dist
 
       - name: 上传产物
@@ -333,7 +333,7 @@ jobs:
         with:
           name: simplelogin-debug-macos
           path: |
-            dist/SimpleLogin-macos-debug.zip
-            dist/SHA256.txt
+            dist/simplelogin_debug_macos_*.zip
+            dist/SHA256_*.txt
           if-no-files-found: error
           retention-days: 14

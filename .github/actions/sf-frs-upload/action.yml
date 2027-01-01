@@ -1,0 +1,76 @@
+name: 上传到 SourceForge FRS
+description: 用 SSH 密钥把构建产物推到 SourceForge 文件发布库（frs.sourceforge.net），限制在只放行 rsync 的受限 shell 里走通
+
+inputs:
+  ssh_key:
+    description: 部署私钥（SOURCEFORGE_SSH_KEY）
+    required: true
+  user:
+    description: SourceForge 登录名
+    required: false
+    default: xinghai
+  project:
+    description: SourceForge 项目 UNIX 名
+    required: false
+    default: simplelogin
+  remote_path:
+    description: FRS 远端目录，例如 /home/pfs/project/simplelogin/Debug/Windows
+    required: true
+  local_dir:
+    description: 本地要上传的目录
+    required: false
+    default: dist
+
+runs:
+  using: composite
+  steps:
+    - name: 配置 SSH
+      shell: bash
+      env:
+        SF_KEY: ${{ inputs.ssh_key }}
+      run: |
+        set -euo pipefail
+        mkdir -p ~/.ssh && chmod 700 ~/.ssh
+        printf '%s' "$SF_KEY" > ~/.ssh/sf_key
+        [ -n "$(tail -c1 ~/.ssh/sf_key)" ] && printf '\n' >> ~/.ssh/sf_key
+        chmod 600 ~/.ssh/sf_key
+        echo "部署密钥对应的公钥："
+        ssh-keygen -y -f ~/.ssh/sf_key > ~/.ssh/sf_key.pub
+        ssh-keygen -lf ~/.ssh/sf_key.pub
+
+        # SourceForge 公布的主机指纹（2026-12 实测一致）；frs 与 web 是同一台机器的两个名字
+        cat > ~/.ssh/known_hosts <<'KNOWN'
+        frs.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
+        frs.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
+        frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
+        KNOWN
+        chmod 600 ~/.ssh/known_hosts
+
+    - name: 上传
+      shell: bash
+      env:
+        SF_USER: ${{ inputs.user }}
+        SF_PROJECT: ${{ inputs.project }}
+        SF_PATH: ${{ inputs.remote_path }}
+        LOCAL_DIR: ${{ inputs.local_dir }}
+      run: |
+        set -uo pipefail
+        ls -lh "$LOCAL_DIR"
+        SSH_CMD="ssh -i $HOME/.ssh/sf_key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
+        # SourceForge 的 rsync 包装器只放行少数据项（--mkpath / --chmod 会被直接拒），
+        # 而且目录只能建最后一级（父级必须已存在）。
+        for dest in \
+          "$SF_USER,$SF_PROJECT@frs.sourceforge.net:$SF_PATH/" \
+          "$SF_USER,$SF_PROJECT@frs.sourceforge.net:$SF_PATH" \
+          "$SF_USER@frs.sourceforge.net:$SF_PATH/"; do
+          echo "── 尝试 $dest"
+          if rsync -avz -e "$SSH_CMD" "$LOCAL_DIR"/ "$dest"; then
+            echo "::notice::上传成功：$dest"
+            break
+          fi
+          echo "   失败，换下一种写法"
+        done
+
+        # 复核：受限 shell 不让 ls，只能借 rsync 列目录
+        echo "── 远端现有文件（$SF_PATH）"
+        rsync --list-only -e "$SSH_CMD" "$SF_USER,$SF_PROJECT@frs.sourceforge.net:$SF_PATH" || true

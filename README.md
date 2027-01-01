@@ -164,14 +164,21 @@ py -3.13 tools\certchain_gui.py
 
 ### CI 出的 debug 包
 
-每次推 `master` 都会跑 `Build Debug`，Windows 产物名是 `simplelogin_debug_<yyyy_mm_dd_hh_mm>.exe`
-（北京时间，精确到分钟，不会互相覆盖），构建完自动推到 SourceForge 的文件库：
-<https://sourceforge.net/projects/simplelogin/files/Debug/Windows/>
-（FRS 路径 `/home/pfs/project/simplelogin/Debug/Windows`，登录名是 `xinghai,simplelogin`）。
-另外还会留一份在 Actions 的 `simplelogin-debug-x64` artifact 里（14 天）。
+每次推 `master` 都会跑 `Build Debug`，构建成功后自动推到 SourceForge 文件库的对应目录
+（FRS 登录名是 `xinghai,simplelogin`，路径 `/home/pfs/project/simplelogin/Debug/<平台>`）：
 
-macOS 那条**默认不跑**：Actions 页点 Run workflow 时勾上 `build_macos` 才构建，
-省 macOS runner 的钱；Linux 照常在 push 时编译，只做验证不出包。
+| 平台 | 文件名 | FRS 目录 |
+| --- | --- | --- |
+| Windows | `simplelogin_debug_<yyyy_mm_dd_hh_mm>.exe` | `Debug/Windows` |
+| Linux | `simplelogin_debug_<yyyy_mm_dd_hh_mm>` | `Debug/Linux` |
+| macOS | `simplelogin_debug_macos_<yyyy_mm_dd_hh_mm>.zip`（内含 ad-hoc 签名的 .app） | `Debug/macOS` |
+
+时间戳都是北京时间、精确到分钟，不会互相覆盖；每个包旁边还有一份同时间戳的 `SHA256_*.txt`。
+公开页面：<https://sourceforge.net/projects/simplelogin/files/Debug/>。
+同时保留一份在 Actions artifact 里（`simplelogin-debug-x64` / `-linux` / `-macos`，14 天）。
+
+macOS 那条**默认不跑**：Actions 页点 Run workflow 时勾上 `build_macos` 才构建并上传，
+省 macOS runner 的钱；Windows 与 Linux 在每次 push 时都编并都上传。
 
 ### Windows
 
