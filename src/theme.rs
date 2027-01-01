@@ -23,6 +23,97 @@ impl AppTheme {
     }
 }
 
+/// 预制主题色。选中 Custom 时用 AccentChoice.custom 里的 RGB。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccentPreset {
+    Github,
+    Ocean,
+    Violet,
+    Amber,
+    Rose,
+    Teal,
+    Graphite,
+    Custom,
+}
+
+impl AccentPreset {
+    pub const ALL: [AccentPreset; 8] = [
+        AccentPreset::Github,
+        AccentPreset::Ocean,
+        AccentPreset::Violet,
+        AccentPreset::Amber,
+        AccentPreset::Rose,
+        AccentPreset::Teal,
+        AccentPreset::Graphite,
+        AccentPreset::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AccentPreset::Github => "GitHub 绿",
+            AccentPreset::Ocean => "海蓝",
+            AccentPreset::Violet => "紫罗兰",
+            AccentPreset::Amber => "琥珀",
+            AccentPreset::Rose => "玫红",
+            AccentPreset::Teal => "青碧",
+            AccentPreset::Graphite => "石墨",
+            AccentPreset::Custom => "自定义",
+        }
+    }
+
+    /// 预设的基准色；Custom 没有基准色
+    pub fn base(self) -> Option<egui::Color32> {
+        use egui::Color32;
+        Some(match self {
+            AccentPreset::Github => Color32::from_rgb(0x08, 0x87, 0x2b),
+            AccentPreset::Ocean => Color32::from_rgb(0x0b, 0x5f, 0xc4),
+            AccentPreset::Violet => Color32::from_rgb(0x6b, 0x3f, 0xd4),
+            AccentPreset::Amber => Color32::from_rgb(0xb3, 0x54, 0x00),
+            AccentPreset::Rose => Color32::from_rgb(0xc2, 0x28, 0x5f),
+            AccentPreset::Teal => Color32::from_rgb(0x0b, 0x7d, 0x76),
+            AccentPreset::Graphite => Color32::from_rgb(0x39, 0x40, 0x4a),
+            AccentPreset::Custom => return None,
+        })
+    }
+}
+
+/// 用户选的主题色：预设 + 自定义 RGB（切到预设时自定义值保留，切回来还在）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccentChoice {
+    pub preset: AccentPreset,
+    pub custom: [u8; 3],
+}
+
+impl Default for AccentChoice {
+    fn default() -> Self {
+        Self {
+            preset: AccentPreset::Github,
+            custom: [0x08, 0x87, 0x2b],
+        }
+    }
+}
+
+impl AccentChoice {
+    /// 真正拿去上色的那个颜色
+    pub fn rgb(self) -> egui::Color32 {
+        match self.preset.base() {
+            Some(c) => c,
+            None => egui::Color32::from_rgb(self.custom[0], self.custom[1], self.custom[2]),
+        }
+    }
+
+    /// #08872B 这种写法，界面上显示用
+    pub fn hex(self) -> String {
+        let c = self.rgb();
+        format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+    }
+
+    pub fn set_custom(&mut self, rgb: [u8; 3]) {
+        self.custom = rgb;
+        self.preset = AccentPreset::Custom;
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn system_theme_fallback() -> Option<egui::Theme> {
     None
@@ -451,9 +542,51 @@ pub mod gh {
         }
     }
 
-    /// 拿当前生效的色板。写在渲染代码里比到处传 Palette 省事。
+    /// 主题色放在 Context 的临时数据里，渲染代码一行就能取到，不用层层传参
+    const ACCENT_ID: &str = "simplelogin.gh.accent";
+
+    /// 拿当前生效的色板（已灌入用户选的主题色）
     pub fn colors(ctx: &egui::Context) -> Palette {
-        if ctx.global_style().visuals.dark_mode { dark() } else { light() }
+        let theme = if ctx.global_style().visuals.dark_mode {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        let accent = ctx
+            .data(|d| d.get_temp::<super::AccentChoice>(egui::Id::new(ACCENT_ID)))
+            .unwrap_or_default();
+        with_accent(of(theme), accent.rgb())
+    }
+
+    pub fn set_accent(ctx: &egui::Context, accent: super::AccentChoice) {
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new(ACCENT_ID), accent));
+    }
+
+    /// 明度整体加减，用来从主题色推按下态和暗色变体
+    fn lift(c: Color32, dv: f32) -> Color32 {
+        let mut h = egui::ecolor::Hsva::from(c);
+        h.v = (h.v + dv).clamp(0.0, 1.0);
+        Color32::from(h)
+    }
+
+    /// 主色上的文字用黑还是白，按感知亮度算
+    fn on_color(c: Color32) -> Color32 {
+        let l = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+        if l > 150.0 { Color32::BLACK } else { Color32::WHITE }
+    }
+
+    /// 把主题色灌进色板：只换主色一族，链接蓝和红黄绿保持语义不变
+    pub fn with_accent(mut p: Palette, accent: Color32) -> Palette {
+        if p.dark {
+            p.primary = lift(accent, 0.16);
+            p.primary_deep = lift(accent, 0.28);
+        } else {
+            p.primary = accent;
+            p.primary_deep = lift(accent, -0.14);
+        }
+        p.on_primary = on_color(p.primary);
+        p.select_bg = Color32::from_rgba_unmultiplied(p.primary.r(), p.primary.g(), p.primary.b(), 44);
+        p
     }
 
     fn widget(
@@ -650,11 +783,14 @@ pub mod gh {
     }
 }
 
-/// 把 GitHub 规范装进当前上下文。主题切换时调用一次即可。
+/// 把规范装进当前上下文：亮暗两套视觉 + 字阶间距 + 当前主题色。
 #[allow(dead_code)]
-pub fn apply(ctx: &egui::Context, theme: egui::Theme) {
-    let palette = gh::of(theme);
-    ctx.set_visuals_of(theme, gh::visuals(&palette));
+pub fn apply(ctx: &egui::Context, accent: AccentChoice) {
+    gh::set_accent(ctx, accent);
+    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+        let palette = gh::with_accent(gh::of(theme), accent.rgb());
+        ctx.set_visuals_of(theme, gh::visuals(&palette));
+    }
     ctx.all_styles_mut(|style| {
         gh::text_styles(style);
         gh::spacing(style);

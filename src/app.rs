@@ -14,7 +14,7 @@ use crate::pages::home::HomePage;
 use crate::pages::logs::LogPage;
 use crate::pages::settings::SettingsPage;
 use crate::pages::Page;
-use crate::theme::AppTheme;
+use crate::theme::{AccentChoice, AppTheme};
 use crate::smp::{SmpConfig, load_config, make_client, do_status};
 use reqwest::blocking::Client;
 use crate::auto_login_manager::{AutoLoginManager, AutoLoginState, AutoLoginEvent};
@@ -60,6 +60,9 @@ pub struct MyApp {
     last_network_refresh: Instant,
     /// 主题样式
     app_theme: AppTheme,
+    /// 用户选的界面主题色，改了立刻重刷视觉
+    accent: AccentChoice,
+    applied_accent: AccentChoice,
     /// 配置文件
     smp_config: SmpConfig,
     /// 弹窗队列
@@ -194,6 +197,11 @@ impl MyApp {
             .and_then(|s| eframe::get_value(s, "app_theme"))
             .unwrap_or(AppTheme::System);
 
+        let accent: AccentChoice = cc
+            .storage
+            .and_then(|s| eframe::get_value(s, "accent_theme"))
+            .unwrap_or_default();
+
         let config = load_config();
         // 更新线程读的是这份运行时值，配置一加载就先同步过去
         crate::update_provider::set_lan_manifest_url(&config.lan_update_url);
@@ -204,6 +212,8 @@ impl MyApp {
         });
         cc.egui_ctx.set_fonts(fonts);
         cc.egui_ctx.set_zoom_factor(1.2);
+        // 令牌先落地，后面所有页面取色都走它
+        crate::theme::apply(&cc.egui_ctx, accent);
 
         let mut sys = System::new().unwrap();
         let pid = get_current_pid().ok().expect("无法读取当前PID");
@@ -268,6 +278,8 @@ impl MyApp {
             last_memory_refresh: Instant::now(),
             last_network_refresh: Instant::now(),
             app_theme,
+            accent,
+            applied_accent: accent,
             smp_config: config.clone(),
             toast_manager: ToastManager::new(),
             current_page: Page::default(),
@@ -489,6 +501,12 @@ impl eframe::App for MyApp {
             };
             ctx.set_theme(resolved);
             ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(system_theme));
+        }
+
+        // 设置页换了主题色：重刷视觉，其他什么都不用动
+        if self.accent != self.applied_accent {
+            crate::theme::apply(ctx, self.accent);
+            self.applied_accent = self.accent;
         }
 
         self.refresh_memory_if_needed();
@@ -891,6 +909,7 @@ impl eframe::App for MyApp {
                 Page::Settings => self.settings
                     .ui(ui,
                         &mut self.app_theme,
+                        &mut self.accent,
                         &self.memory,
                         &mut self.toast_manager,
                         &mut self.smp_config,
@@ -908,6 +927,7 @@ impl eframe::App for MyApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, "app_theme", &self.app_theme);
+        eframe::set_value(storage, "accent_theme", &self.accent);
 
         // 避免配置文件被占用或磁盘满时导致程序直接崩溃
         if let Err(e) = save_config(&self.smp_config) {

@@ -8,7 +8,7 @@ use simple_login::smp::{save_config, SmpConfig};
 use crate::autostart;
 use crate::admin::AdminState;
 use crate::pages::admin_overlay;
-use crate::theme::AppTheme;
+use crate::theme::{AccentChoice, AccentPreset, AppTheme};
 use crate::widgets::{ToastLevel, ToastManager};
 
 /// 「证书链」展开进度：按真实时间插值，和帧率解耦。
@@ -116,6 +116,7 @@ impl SettingsPage {
         &mut self,
         ui: &mut egui::Ui,
         app_theme: &mut AppTheme,
+        accent: &mut AccentChoice,
         memory: &Option<u64>,
         toast_manager: &mut ToastManager,
         smp_config: &mut SmpConfig,
@@ -129,6 +130,7 @@ impl SettingsPage {
                 self.content(
                     ui,
                     app_theme,
+                    accent,
                     memory,
                     toast_manager,
                     smp_config,
@@ -138,10 +140,62 @@ impl SettingsPage {
             });
     }
 
+    /// 主题色：一排色块，最后一格是自定义取色
+    fn accent_row(
+        &self,
+        ui: &mut egui::Ui,
+        accent: &mut AccentChoice,
+        toast_manager: &mut ToastManager,
+    ) {
+        let p = crate::theme::gh::colors(ui.ctx());
+        ui.horizontal(|ui| {
+            ui.label("主题色:");
+            for preset in AccentPreset::ALL {
+                let swatch = preset.base().unwrap_or_else(|| {
+                    egui::Color32::from_rgb(accent.custom[0], accent.custom[1], accent.custom[2])
+                });
+                let selected = accent.preset == preset;
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+                let painter = ui.painter();
+                let radius = egui::CornerRadius::same(4);
+                // 选中态用 2px 墨色外圈，未选中用 1px 细线，和规范的“层次靠细线”一致
+                painter.rect_filled(rect, radius, if selected { p.ink } else { p.hairline });
+                painter.rect_filled(
+                    rect.shrink(if selected { 2.5 } else { 1.0 }),
+                    egui::CornerRadius::same(3),
+                    swatch,
+                );
+                let resp = resp.on_hover_text(format!(
+                    "{}{}",
+                    preset.label(),
+                    if preset == AccentPreset::Custom { "（点右侧取色器调）" } else { "" }
+                ));
+                if resp.clicked() && accent.preset != preset {
+                    accent.preset = preset;
+                    toast_manager.push(
+                        ToastLevel::Success,
+                        format!("主题色已切换：{}", preset.label()),
+                    );
+                }
+            }
+
+            // 自定义：取色器直接嵌在色块后面，点它就算选自定义
+            let mut rgb = accent.custom;
+            let picked = egui::color_picker::color_edit_button_srgb(ui, &mut rgb)
+                .on_hover_text("自定义主题色");
+            if picked.changed() {
+                accent.set_custom(rgb);
+            }
+            crate::theme::gh::muted(ui, accent.hex());
+        });
+    }
+
     fn content(
         &mut self,
         ui: &mut egui::Ui,
         app_theme: &mut AppTheme,
+        accent: &mut AccentChoice,
         memory: &Option<u64>,
         toast_manager: &mut ToastManager,
         smp_config: &mut SmpConfig,
@@ -152,9 +206,8 @@ impl SettingsPage {
             .map(|b| format!("{:.1} MB", b as f64 / 1024.0 /1024.0))
             .unwrap_or_else(|| "N/A".to_string());
 
-        ui.add(
-            egui::Label::new(egui::RichText::new("设置").heading()).selectable(false),
-        );
+        crate::theme::gh::eyebrow(ui, "settings");
+        crate::theme::gh::title(ui, "设置");
         // 主题选择
         ui.separator();
         ui.horizontal(|ui| {
@@ -167,6 +220,8 @@ impl SettingsPage {
                     ui.selectable_value(app_theme, AppTheme::Dark, "暗色");
                 });
         });
+
+        self.accent_row(ui, accent, toast_manager);
 
         // --- 最小化到托盘（#28）---
         if ui
