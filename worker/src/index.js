@@ -150,9 +150,9 @@ async function route(request, env, url, rid, ctx) {
       // tag 和 sha 都写进路径，边缘缓存自然按版本分开；query 在这个 zone 上
       // 实测不参与缓存键，所以不能靠 ?v= 区分
       const parts = url.pathname.split('/').filter(Boolean);
-      if (parts.length >= 2 && parts.length <= 3 && parts[0] === 'exe'
+      if (parts.length >= 3 && parts.length <= 4 && parts[0] === 'exe'
           && parts[parts.length - 1] === 'simplelogin.exe') {
-        const tag = parts.length === 3 ? parts[1] : '';
+        const tag = parts.length === 4 ? parts[1] : '';
         const rev = parts[parts.length - 2];
         if (/^[vV]?[0-9A-Za-z._-]{1,32}$/.test(tag) || tag === '') {
           if (/^[0-9A-Za-z._-]{6,64}$/.test(rev)) {
