@@ -267,6 +267,24 @@ git clone ssh://<你的 SF 用户名>@git.code.sf.net/p/simplelogin/code   # 有
 凭据：仓库 Secrets 里放 `SOURCEFORGE_SSH_KEY`（部署私钥，公钥贴到 <https://sourceforge.net/auth/shell_services>）；
 SF 用户名与 GitHub 不同时再加 `SOURCEFORGE_USER`，否则默认 `xinghai`。没有这个 secret 时工作流只发一条提示就跳过。
 
+## 使用手册（wiki）
+
+面向普通用户的手册正文在 `docs/wiki/`（Markdown，一页一个文件，`_Sidebar.md` 是导航），
+`.github/workflows/wiki-publish.yml` 在改动它们时自动发两份：
+
+| 去处 | 地址 | 方式 |
+| --- | --- | --- |
+| SourceForge 网页空间 | <https://simplelogin.sourceforge.io/wiki/> | `tools/build_wiki.mjs` 渲染成静态 HTML（无第三方依赖），rsync 走 SF 的 SSH 上传 |
+| GitHub wiki | <https://github.com/xinghai-717/simpleLogin/wiki> | 直接把 `docs/wiki/*.md` 推进 `.wiki.git` |
+
+为什么要绕一下：SourceForge 自带的 wiki 工具只能通过 REST API 自动化，而 `sourceforge.net`
+前面有 Cloudflare 的 JS 挑战，CI 里访问 `/rest/...` 一律 403，所以改成往项目网页空间丢静态页。
+
+本地预览：`node tools/build_wiki.mjs` 生成 `dist-wiki/`，浏览器直接打开 `dist-wiki/index.html` 就行。
+
+GitHub wiki 那条要仓库先初始化过一次（Wiki 页点一次「Create the first page」），
+没初始化时工作流打印提示并跳过，不判失败。
+
 ## 许可
 
 GPL-3.0，见 [LICENSE](LICENSE)。

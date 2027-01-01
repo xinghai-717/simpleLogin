@@ -1,0 +1,125 @@
+name: 发布使用手册
+
+# 手册正文在 docs/wiki/（Markdown），这里把它发到两个地方：
+#   1. SourceForge 项目网页空间 https://simplelogin.sourceforge.io/wiki/（静态 HTML）
+#   2. GitHub wiki（同一个仓库的 .wiki.git）
+#
+# 说明：SourceForge 自己的 wiki 工具只有 REST API 一条自动化通道，而
+# sourceforge.net 前面挂着 Cloudflare 的 JS 挑战，CI 里访问一律 403，
+# 所以改走已经跑通的 SSH/rsync 通道，把渲染好的静态页丢进项目网页空间。
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'docs/wiki/**'
+      - 'tools/build_wiki.mjs'
+      - '.github/workflows/wiki-publish.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sourceforge:
+    name: 发到 SourceForge 网页空间
+    runs-on: ubuntu-latest
+    env:
+      SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
+      SF_WEB_HOST: web.sourceforge.net
+      SF_WEB_PATH: /home/project-web/simplelogin/htdocs/wiki/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: 渲染静态页
+        run: node tools/build_wiki.mjs
+
+      - name: 检查凭据
+        id: cred
+        env:
+          SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+        run: |
+          if [ -z "$SF_KEY" ]; then
+            echo "::notice::没有 SOURCEFORGE_SSH_KEY，本次跳过网页空间发布"
+            echo "have=0" >> "$GITHUB_OUTPUT"
+          else
+            echo "have=1" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 配置 SSH
+        if: steps.cred.outputs.have == '1'
+        env:
+          SF_KEY: ${{ secrets.SOURCEFORGE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          # 私钥写文件，补齐结尾换行（从网页复制时常被吃掉）
+          printf '%s' "$SF_KEY" > ~/.ssh/sf_web
+          [ -n "$(tail -c1 ~/.ssh/sf_web)" ] && printf '\n' >> ~/.ssh/sf_web
+          chmod 600 ~/.ssh/sf_web
+
+          echo "部署私钥公钥："
+          ssh-keygen -y -f ~/.ssh/sf_web > ~/.ssh/sf_web.pub
+          ssh-keygen -lf ~/.ssh/sf_web.pub
+
+          # 主机指纹钉死（SourceForge 官方公布值，2026-12 实测一致）
+          cat > ~/.ssh/known_hosts <<'EOF'
+          web.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
+          web.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
+          web.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
+          EOF
+          chmod 600 ~/.ssh/known_hosts
+
+      - name: 上传（rsync）
+        if: steps.cred.outputs.have == '1'
+        run: |
+          set -euo pipefail
+          # 不 --delete：只做增量覆盖，多出来的旧文件不擅自删
+          rsync -avz --chmod=D755,F644 \
+            -e "ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            dist-wiki/ "$SF_USER@$SF_WEB_HOST:$SF_WEB_PATH"
+
+      - name: 复核远端文件
+        if: steps.cred.outputs.have == '1'
+        run: |
+          ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            "$SF_USER@$SF_WEB_HOST" "ls -la $SF_WEB_PATH"
+
+      - name: 说明访问地址
+        run: echo "::notice::手册地址 https://simplelogin.sourceforge.io/wiki/"
+
+  github-wiki:
+    name: 同步到 GitHub wiki
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 推送 wiki 仓库
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          REPO="https://x-access-token:$TOKEN@github.com/${{ github.repository }}.wiki.git"
+          if ! git clone --depth 1 "$REPO" wiki-out 2>/tmp/clone.err; then
+            echo "::notice::GitHub wiki 还没初始化（需要在仓库网页的 Wiki 页点一次「Create the first page」），本次跳过"
+            sed 's/x-access-token:[^@]*@/***@/' /tmp/clone.err
+            exit 0
+          fi
+
+          cp docs/wiki/*.md wiki-out/
+          cd wiki-out
+          # 让链接在 wiki 里也能跳：GitHub wiki 用页面名索引，链接保持原名即可
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "::notice::wiki 内容无变化，跳过提交"
+            exit 0
+          fi
+          git add -A
+          git commit -m "docs(wiki): 同步用户手册"
+          git push origin HEAD:master 2>/dev/null || git push origin HEAD:main
+          echo "::notice::GitHub wiki 已更新 https://github.com/${{ github.repository }}/wiki"
