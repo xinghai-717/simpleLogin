@@ -269,8 +269,7 @@ pub fn run_update_worker(
         CHUNK_CONCURRENCY,
         CHUNK_SIZE / 1024
     );
-    let force_any_version = test_mode.is_some();
-    let updater = match build_updater(sources.clone(), force_any_version) {
+    let updater = match build_updater(sources, test_mode.is_some()) {
         Ok(u) => u,
         Err(e) => {
             let _ = tx.send(UpdateMessage::State(UpdateState::Error(e.to_string())));
@@ -305,7 +304,7 @@ pub fn run_update_worker(
             // 放在自动更新开关前面，是因为测试不受「用户关了自动更新」影响
             if matches!(test_mode, Some(UpdateTestMode::Download)) {
                 tracing::warn!("强制测试更新：只跑下载与校验，不安装、不替换程序本体");
-                run_download_only_test(&tx, &cancel_flag, &update, &sources, force_any_version);
+                run_download_only_test(&tx, &cancel_flag, &update);
                 return;
             }
 
@@ -326,31 +325,12 @@ pub fn run_update_worker(
                 speed: None,
             }));
 
-            let mut result =
-                download_and_install_once(&update, &tx, &cancel_flag, mandatory);
-            let mut final_update = update;
-
-            // 主源（清单里的直连地址）失败时，用清单另留的云端地址再走一遍
-            if result.is_err() && !cancel_flag.load(Ordering::Relaxed) {
-                if let Some(alt) = crate::update_provider::take_download_fallback() {
-                    if let Err(e) = &result {
-                        tracing::warn!("主更新源下载失败（{e}），改用备用源 {alt} 重试一次");
-                    }
-                    // 半截的包留着只会让重试更乱
-                    cleanup_partial_downloads();
-                    // 进度条从 0 重新走，别让用户看到倒着走
-                    let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
-                        progress: 0.0,
-                        downloaded: 0,
-                        total: None,
-                        speed: None,
-                    }));
-                    if let Some(next) = refetch_with_url(&sources, force_any_version, &alt) {
-                        result = download_and_install_once(&next, &tx, &cancel_flag, mandatory);
-                        final_update = next;
-                    }
-                }
-            }
+            // 强制更新连下载阶段都不给取消标记，传 None 就直接下到底
+            let cancel_for_download = if mandatory { None } else { Some(cancel_flag.clone()) };
+            let result = update.download_and_install_with_cancellation(
+                cancel_for_download,
+                event_forwarder(tx.clone()),
+            );
 
             match result {
                 Ok(_) => {
@@ -358,7 +338,7 @@ pub fn run_update_worker(
                         tracing::warn!("取消指令发出时更新其实已经完成，按完成处理");
                     }
                     // 统一下发对象，交给主线程决定
-                    let _ = tx.send(UpdateMessage::ReadyToRestart(final_update));
+                    let _ = tx.send(UpdateMessage::ReadyToRestart(update));
                 }
                 Err(e) => {
                     // 不管是取消还是出错，半截的包都留着没用
@@ -374,49 +354,6 @@ pub fn run_update_worker(
         }
         Ok(None) => { let _ = tx.send(UpdateMessage::State(UpdateState::UpToDate)); }
         Err(e) => { let _ = tx.send(UpdateMessage::State(UpdateState::Error(describe_update_error(&e)))); }
-    }
-}
-
-/// 用当前清单里的地址下载并安装一次。
-///
-/// 单独拆出来是因为主源失败后要拿备用源再跑一遍，两遍除了地址之外完全一样。
-fn download_and_install_once(
-    update: &shipup::Update,
-    tx: &std::sync::mpsc::Sender<UpdateMessage>,
-    cancel_flag: &Arc<AtomicBool>,
-    mandatory: bool,
-) -> shipup::Result<()> {
-    // 强制更新连下载阶段都不给取消标记，传 None 就直接下到底
-    let cancel_for_download = if mandatory {
-        None
-    } else {
-        Some(cancel_flag.clone())
-    };
-    update.download_and_install_with_cancellation(cancel_for_download, event_forwarder(tx.clone()))
-}
-
-/// 把下载地址强制改成 `alt` 后重新取一次清单。
-///
-/// 清单本身没变（版本、sha256、序号都一样），只是包地址换成备用源；
-/// 拿完立刻把强制地址清掉，免得影响下一次正常检查。
-fn refetch_with_url(
-    sources: &[PclProvider],
-    force_any_version: bool,
-    alt: &str,
-) -> Option<shipup::Update> {
-    crate::update_provider::force_download_url(Some(alt));
-    let fetched = build_updater(sources.to_vec(), force_any_version).and_then(|u| u.check());
-    crate::update_provider::force_download_url(None);
-    match fetched {
-        Ok(Some(next)) => Some(next),
-        Ok(None) => {
-            tracing::warn!("备用源取清单后拿不到更新（版本判定没通过）");
-            None
-        }
-        Err(e) => {
-            tracing::warn!("备用源取清单失败: {e}");
-            None
-        }
     }
 }
 
@@ -479,8 +416,6 @@ fn run_download_only_test(
     tx: &std::sync::mpsc::Sender<UpdateMessage>,
     cancel_flag: &Arc<AtomicBool>,
     update: &shipup::Update,
-    sources: &[PclProvider],
-    force_any_version: bool,
 ) {
     let _ = tx.send(UpdateMessage::State(UpdateState::Downloading {
         progress: 0.0,
@@ -490,26 +425,10 @@ fn run_download_only_test(
     }));
 
     let started = std::time::Instant::now();
-    let mut result = update.download_with_cancellation(
+    let result = update.download_with_cancellation(
         Some(cancel_flag.clone()),
         event_forwarder(tx.clone()),
     );
-
-    // 直连失败时跟正式更新一样切到备用源，否则测试永远只测得到「主源不通」
-    if result.is_err() && !cancel_flag.load(Ordering::Relaxed) {
-        if let Some(alt) = crate::update_provider::take_download_fallback() {
-            if let Err(e) = &result {
-                tracing::warn!("测试：主更新源下载失败（{e}），改用备用源 {alt} 重试一次");
-            }
-            cleanup_partial_downloads();
-            if let Some(next) = refetch_with_url(sources, force_any_version, &alt) {
-                result = next.download_with_cancellation(
-                    Some(cancel_flag.clone()),
-                    event_forwarder(tx.clone()),
-                );
-            }
-        }
-    }
 
     match result {
         Ok(downloaded) => {

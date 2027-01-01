@@ -265,8 +265,6 @@ async function pclManifest(env, rid) {
   // 少了这个字段下载会静默退回单流，速度差一截
   const pkgSize = Number(pkg.size);
   if (Number.isFinite(pkgSize) && pkgSize > 0) data.size = pkgSize;
-  // 直连地址同样透传：客户端会先探一下 GitHub 通不通，通就直连、不通回落到本站
-  if (pkg.url_github) data.url_github = String(pkg.url_github);
 
   return json({ code: 0, data });
 }

@@ -67,45 +67,6 @@ pub fn lan_manifest_url() -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-/// 强制使用某个下载地址（主源下载失败、准备回落到备用源时用）
-static FORCED_DOWNLOAD_URL: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-    std::sync::OnceLock::new();
-/// 清单里除主源之外还能用的地址，主源下载失败后由更新线程取走
-static DOWNLOAD_FALLBACK: std::sync::OnceLock<std::sync::Mutex<Option<String>>> =
-    std::sync::OnceLock::new();
-
-fn forced_slot() -> &'static std::sync::Mutex<Option<String>> {
-    FORCED_DOWNLOAD_URL.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-fn fallback_slot() -> &'static std::sync::Mutex<Option<String>> {
-    DOWNLOAD_FALLBACK.get_or_init(|| std::sync::Mutex::new(None))
-}
-
-/// 指定或清除强制的下载地址；`None` 表示恢复按清单里的地址走
-pub fn force_download_url(url: Option<&str>) {
-    if let Ok(mut slot) = forced_slot().lock() {
-        *slot = url
-            .map(|u| u.trim().to_string())
-            .filter(|u| !u.is_empty());
-    }
-}
-
-fn current_forced_url() -> Option<String> {
-    forced_slot().lock().ok().and_then(|slot| slot.clone())
-}
-
-fn set_download_fallback(url: Option<String>) {
-    if let Ok(mut slot) = fallback_slot().lock() {
-        *slot = url;
-    }
-}
-
-/// 取走备用下载地址：主源下载失败后由更新线程调用，只生效一次
-pub fn take_download_fallback() -> Option<String> {
-    fallback_slot().lock().ok().and_then(|mut slot| slot.take())
-}
-
 pub fn pcl_manifest_url() -> String {
     if cfg!(debug_assertions) {
         // 调试构建允许临时指到别的清单：强制测试更新、或对着线上端点排查时用
@@ -314,7 +275,7 @@ impl ReleaseProvider for PclProvider {
             .text()
             .map_err(|e| shipup::UpdateError::Network(format!("读取清单内容失败: {e}")))?;
 
-        manifest_from_json_blocking(&body)
+        manifest_from_json(&body)
     }
 
     /// shipup 默认同时启用了 async 特性，trait 要求两套都实现。
@@ -462,10 +423,8 @@ fn parse_rfc3339_secs(text: &str) -> Option<i64> {
 struct RawUpdate {
     version: String,
     sha256: String,
-    /// 主下载地址（发布清单里现在是云端 Worker）
+    /// 下载地址（发布清单里给的就是云端 Worker 的版本化地址）
     url: String,
-    /// 可选的直连地址（GitHub Release 原始链接），有就优先走它，失败再退回 url
-    url_github: Option<String>,
     notes: String,
     force: bool,
     /// 清单签名，必须存在
@@ -497,45 +456,6 @@ fn json_u64(value: Option<&serde_json::Value>) -> Option<u64> {
         Some(serde_json::Value::String(s)) => s.trim().parse().ok(),
         _ => None,
     }
-}
-
-/// 探一下直连地址能不能用：3 秒内拿不到响应就当作不通。
-///
-/// 国内直连 GitHub Release 经常被墙或极慢，先探一次再决定走直连还是云端镜像，
-/// 比让用户对着 0% 的进度条干等强；探测只取 1 KB，代价很小。
-fn probe_download_url(url: &str) -> bool {
-    let client = match reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .user_agent(concat!("SimpleLogin/", env!("CARGO_PKG_VERSION")))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::warn!("直连探测建客户端失败: {e}");
-            return false;
-        }
-    };
-    match client.get(url).header("range", "bytes=0-1023").send() {
-        Ok(resp) => {
-            let ok = resp.status().is_success() || resp.status().as_u16() == 206;
-            if ok {
-                tracing::info!("直连可用（{}），下载优先走直连", resp.status());
-            } else {
-                tracing::warn!("直连返回 {}，改用云端镜像", resp.status());
-            }
-            ok
-        }
-        Err(e) => {
-            tracing::warn!("直连探测失败（{e}），改用云端镜像");
-            false
-        }
-    }
-}
-
-/// 取一个非空字符串字段，空串/缺失都当作没有
-fn non_empty_text(value: Option<&serde_json::Value>) -> Option<String> {
-    let text = value.map(json_to_text)?.trim().to_string();
-    if text.is_empty() { None } else { Some(text) }
 }
 
 fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
@@ -592,7 +512,6 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
                 .trim()
                 .to_string(),
             size: json_u64(pkg.get("size")),
-            url_github: non_empty_text(pkg.get("url_github")),
         });
     }
 
@@ -649,26 +568,11 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
         package_sig: String::new(),
         // PCL 格式本身没有大小字段，服务端补了就用，没补就退回单流下载
         size: json_u64(data.get("size")),
-        url_github: non_empty_text(data.get("url_github")),
     })
 }
 
 /// 把清单翻译成 shipup 的 Manifest，并强制验签
 fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<Manifest> {
-    parse_manifest(body, pubkey_b64, false)
-}
-
-/// 同步路径专用：允许在解析时阻塞探测一下直连地址。异步上下文里调用阻塞客户端会 panic，
-/// 单元测试也不想真去连 GitHub，所以探测开关只对同步抓取打开。
-fn manifest_from_json_blocking(body: &str) -> shipup::Result<Manifest> {
-    parse_manifest(body, UPDATE_PUBKEY_B64, true)
-}
-
-fn parse_manifest(
-    body: &str,
-    pubkey_b64: &str,
-    probe_direct: bool,
-) -> shipup::Result<Manifest> {
     let root: serde_json::Value = serde_json::from_str(body)
         .map_err(|e| shipup::UpdateError::ManifestParse(format!("更新清单不是合法 JSON: {e}")))?;
 
@@ -720,28 +624,11 @@ fn parse_manifest(
     }
 
     let target = shipup::current_target_triple();
-    // 下载地址：清单给了直连地址就先走直连（GitHub Release 原始链接），
-    // 云端镜像只是失败后的备用——由更新线程在下载出错时自己取走重试。
-    // 已经是「用备用源重试」的那一轮，则按强制地址走，不再来回横跳
-    let (primary_url, fallback_url) = match current_forced_url() {
-        Some(forced) => (forced, None),
-        None => match raw.url_github.clone() {
-            Some(direct) => {
-                // 直连通就不必绕云端；不通就直接用云端，云端地址留作兜底以防中途断
-                if !probe_direct || probe_download_url(&direct) {
-                    (direct, Some(raw.url.clone()))
-                } else {
-                    (raw.url.clone(), None)
-                }
-            }
-            None => (raw.url.clone(), None),
-        },
-    };
-    set_download_fallback(fallback_url);
-
+    // 下载地址就用清单里云端给的那个：边缘缓存、分片、Range 都由它负责，
+    // 客户端不再自作主张换别的源
     // 不管服务端声明什么平台，都按当前这台机器的 target 落一条记录
     let mut pkg = serde_json::json!({
-        "url": primary_url,
+        "url": raw.url,
         "checksum": format!("sha256:{}", raw.sha256),
         "package_type": "binary",
     });

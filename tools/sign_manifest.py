@@ -57,8 +57,6 @@ DEFAULT_KEY = ROOT / "keys" / "ed25519.key"
 DEFAULT_PUB = ROOT / "keys" / "ed25519.pub"
 DEFAULT_MANIFEST = ROOT / "latest.json"
 DEFAULT_TARGET = "x86_64-pc-windows-msvc"
-# 直连下载地址按这个仓库名拼（GitHub Release 的原始链接）
-REPO_SLUG = "xinghai-717/simpleLogin"
 
 SIG_PREFIX = "SimpleLogin-Update:v1"
 
@@ -245,15 +243,6 @@ def cmd_sign(args) -> int:
     # 包体大小：客户端分片并发下载靠它切 Range，缺了就只能单流
     if size:
         package["size"] = int(size)
-    # 直连地址：客户端优先走 GitHub，直连失败再退回上面那个云端地址
-    github_url = args.github_url
-    if github_url == "auto":
-        github_url = (
-            f"https://github.com/{REPO_SLUG}/releases/download/v{version}/simplelogin.exe"
-        )
-    github_url = (github_url or "").strip()
-    if github_url:
-        package["url_github"] = github_url
 
     manifest = {
         "version": version,
@@ -275,8 +264,6 @@ def cmd_sign(args) -> int:
     print(f"已写入 {manifest_path}")
     print(f"  版本: {version}  序号: {seq}  失效: {expires or '不限'}  强制更新: {'是' if args.force else '否'}")
     print(f"  签名: {sig[:24]}…")
-    if package.get("url_github"):
-        print(f"  直连: {package['url_github']}")
     print()
     print("接下来：git add latest.json && git commit -S && git push")
     return 0
@@ -353,11 +340,6 @@ def main() -> int:
     p_sign.add_argument("--exe", help="安装包路径，用来算 sha256")
     p_sign.add_argument("--sha256", help="直接指定 sha256（不给 --exe 时用）")
     p_sign.add_argument("--url", required=True, help="安装包下载地址（云端 Worker）")
-    p_sign.add_argument(
-        "--github-url",
-        default="auto",
-        help="直连下载地址（GitHub Release）；默认按版本号自动推出来，传空串表示不写",
-    )
     p_sign.add_argument("--notes-file", default="", help="更新说明 Markdown 路径")
     p_sign.add_argument("--target", default=DEFAULT_TARGET)
     p_sign.add_argument("--seq", type=int, default=None, help="清单序号（默认上一份 +1）")
