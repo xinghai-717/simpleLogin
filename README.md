@@ -162,6 +162,17 @@ py -3.13 tools\certchain_gui.py
 
 ## 编译
 
+### CI 出的 debug 包
+
+每次推 `master` 都会跑 `Build Debug`，Windows 产物名是 `simplelogin_debug_<yyyy_mm_dd_hh_mm>.exe`
+（北京时间，精确到分钟，不会互相覆盖），构建完自动推到 SourceForge 的文件库：
+<https://sourceforge.net/projects/simplelogin/files/Debug/Windows/>
+（FRS 路径 `/home/pfs/project/simplelogin/Debug/Windows`，登录名是 `xinghai,simplelogin`）。
+另外还会留一份在 Actions 的 `simplelogin-debug-x64` artifact 里（14 天）。
+
+macOS 那条**默认不跑**：Actions 页点 Run workflow 时勾上 `build_macos` 才构建，
+省 macOS runner 的钱；Linux 照常在 push 时编译，只做验证不出包。
+
 ### Windows
 
 需要 Rust 1.98 以上和 MSVC 工具链。
