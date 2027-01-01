@@ -33,8 +33,8 @@ jobs:
       SF_HOST: git.code.sf.net
       SF_PROJECT: simplelogin
       SF_REPO: code
-      # SF 账号名与 GitHub 不同的话，加一个 SOURCEFORGE_USER secret 覆盖即可
-      SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai-717' }}
+      # SF 账号名（不是 GitHub 的 xinghai-717）；要换账号时用 SOURCEFORGE_USER secret 覆盖
+      SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
     steps:
       - name: 检查凭据
         id: guard

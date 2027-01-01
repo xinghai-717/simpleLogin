@@ -265,7 +265,7 @@ git clone ssh://<你的 SF 用户名>@git.code.sf.net/p/simplelogin/code   # 有
 默认不强推、不删分支（SF 上多出来的分支只报警告），需要时手动 `workflow_dispatch` 勾 `force` / `prune`。
 
 凭据：仓库 Secrets 里放 `SOURCEFORGE_SSH_KEY`（部署私钥，公钥贴到 <https://sourceforge.net/auth/shell_services>）；
-SF 用户名与 GitHub 不同时再加 `SOURCEFORGE_USER`，否则默认 `xinghai-717`。没有这个 secret 时工作流只发一条提示就跳过。
+SF 用户名与 GitHub 不同时再加 `SOURCEFORGE_USER`，否则默认 `xinghai`。没有这个 secret 时工作流只发一条提示就跳过。
 
 ## 许可
 
