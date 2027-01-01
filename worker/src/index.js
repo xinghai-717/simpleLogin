@@ -6,10 +6,13 @@
  * GET /simplelogin.exe  -> 流式代理 GitHub Release 里的 exe（支持 Range / HEAD）
  * GET /cert/ban.json    -> 原样代理仓库里的证书黑名单 cert/ban.json
  * GET /cert/hwid.json   -> 原样代理仓库里的签发白名单 cert/hwid.json
- * GET /notice.json      -> 客户端公告（仓库里的 notice/notice.json，KV 兜底）
+ * GET /notice.json      -> 客户端公告（KV 里后台发布的内容优先，仓库里的 notice/notice.json 兜底）
  * POST /cert/report     -> 客户端检查更新时上报证书公开信息，落 KV
  * GET /cert             -> 证书工具首页：签发证书 + 查验证书，都在浏览器本地做，不用登录
  * GET /cert/admin       -> 证书后台（表格 + 树状图 + 详情抽屉），登录后可见
+ * GET /notice/admin     -> 公告后台（可视化编辑公告，发布到 KV），登录后可见
+ * GET /notice/admin.json  -> 后台页面读当前公告板 + 历史版本（需同一个登录 Cookie）
+ * POST /notice/admin.json -> 保存 / 改回仓库 / 恢复上一版（需同一个登录 Cookie）
  * POST /cert/login      -> 登录（密码 + 24 小时 HttpOnly Cookie，带限速防爆破）
  * GET /cert/logout      -> 退出登录，清 Cookie
  * GET /cert/list.json   -> 同样的数据给机器看，需要同一个登录 Cookie
@@ -22,6 +25,7 @@
 import { ED25519_SOURCE } from './client_ed25519.js';
 import { CERTLIB_SOURCE } from './client_certs.js';
 import { CERT_HOME_CSS, CERT_HOME_UI_JS } from './cert_home.js';
+import { NOTICE_ADMIN_CSS, NOTICE_ADMIN_UI_JS } from './notice_admin.js';
 import { SITE_CSS, siteBody } from './site.js';
 import { newRid, reqMeta, maskIp, logInfo, logWarn, logError } from './log.js';
 
@@ -41,7 +45,7 @@ const DEFAULT_HWID_URL =
 const DEFAULT_NOTICE_URL =
   'https://raw.githubusercontent.com/xinghai-717/simpleLogin/master/notice/notice.json';
 
-// 仓库那边读不到公告时的 KV 备份（同一个 CERTS 命名空间，键就是这个名字）
+// 公告在 KV 里的键：后台发布后写这里，/notice.json 优先读它（仓库里的 notice/notice.json 是兜底）
 const NOTICE_BACKUP_KEY = 'notice';
 
 // 客户端按这个 key 取包，和 shipup 的 target triple 一致
@@ -108,6 +112,12 @@ async function route(request, env, url, rid) {
       return proxyJsonSource(env, 'HWID_SOURCE_URL', DEFAULT_HWID_URL, '签发白名单', rid);
     case '/notice.json':
       return noticeJson(env, rid);
+    case '/notice/admin':
+    case '/notice/admin/':
+      return noticeAdminPage(env, request, rid);
+    case '/notice/admin.json':
+      if (request.method === 'POST') return noticeAdminAction(request, env, rid);
+      return noticeAdminState(request, env, rid);
     case '/cert/report':
       if (request.method !== 'POST') {
         logWarn('cert_report_wrong_method', { rid, method: request.method });
@@ -306,21 +316,71 @@ async function proxyJsonSource(env, envKey, defaultUrl, label, rid) {
 }
 
 // ==========================================
-// 3.5 公告：GET /notice.json
+// 3.5 公告：GET /notice.json（KV 优先，仓库兜底）
 // ==========================================
 /**
- * 客户端每次启动都来问一次，所以这里必须「永远返回得出一块公告板」：
+ * 客户端每次启动都来问一次，所以这里必须「永远返回得出一块公告板」。
  *
- * - 正常：把仓库里的 notice/notice.json 原样转出去。raw.githubusercontent 的 CDN
- *   会缓存几分钟，所以带一个分钟级的 cache buster，改完文件一分钟内就能看到；
- * - 仓库读不到（网络抖动 / 文件写坏了）：退回 KV 里的 notice 备份；
- * - 连备份都没有：返回空公告板，客户端显示「暂时没有公告」，而不是弹一个报错。
+ * 读取顺序（后台可视化编辑上线后改的，和最初那版相反）：
+ *
+ * 1. KV 里的 notice —— 在 /notice/admin 后台发布过的内容，点保存立刻生效；
+ * 2. 仓库里的 notice/notice.json —— 后台还没发布过，或者后台点过「改回仓库内容」；
+ * 3. 都没有：空公告板，客户端显示「暂时没有公告」，而不是弹一个报错。
  *
  * 传输失败一律 200：客户端不需要为一个公告去处理 5xx。
  */
 async function noticeJson(env, rid) {
+  const { board, source } = await readNoticeBoard(env, rid);
+  logInfo('notice_served', {
+    rid,
+    source,
+    count: Array.isArray(board.notices) ? board.notices.length : 0
+  });
+  return json(board);
+}
+
+/** 把仓库/后台各种写法收敛成 { updated, notices }；结构不对返回 null */
+function normalizeBoard(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const noticeList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed.notices)
+      ? parsed.notices
+      : parsed.data && Array.isArray(parsed.data.notices)
+        ? parsed.data.notices
+        : null;
+  if (!noticeList) return null;
+  const board = { updated: parsed.updated || (parsed.data && parsed.data.updated) || null, notices: noticeList };
+  if (parsed.admin && typeof parsed.admin === 'object') board.admin = parsed.admin;
+  return board;
+}
+
+/** KV 里已发布的公告；没有或坏了解析不出来都返回 null */
+async function noticeFromKv(env, rid) {
+  if (!env.CERTS) return null;
+  let raw = '';
+  try {
+    raw = await env.CERTS.get(NOTICE_BACKUP_KEY);
+  } catch (e) {
+    logWarn('notice_kv_read_failed', { rid, error: e && e.message });
+    return null;
+  }
+  if (!raw) return null;
+  try {
+    const board = normalizeBoard(JSON.parse(raw));
+    if (!board) logWarn('notice_kv_bad_shape', { rid, body: clip(raw, 160) });
+    return board ? { board, raw } : null;
+  } catch (e) {
+    logError('notice_kv_bad_json', e, { rid, body: clip(raw, 160) });
+    return null;
+  }
+}
+
+/** 仓库里的初始公告；拉不到返回 null */
+async function noticeFromRepo(env, rid) {
   const sourceUrl = env.NOTICE_SOURCE_URL || DEFAULT_NOTICE_URL;
   const host = safeHost(sourceUrl);
+  // raw.githubusercontent 的 CDN 会缓存几分钟，带个分钟级 buster，改完一分钟内能读到
   const bust = `${sourceUrl}${sourceUrl.includes('?') ? '&' : '?'}v=${Math.floor(Date.now() / 60000)}`;
 
   let text = '';
@@ -331,48 +391,356 @@ async function noticeJson(env, rid) {
       headers: { 'cache-control': 'no-cache' }
     });
     status = resp.status;
-    if (resp.ok) {
-      text = await resp.text();
-    } else {
-      logWarn('notice_source_bad_status', { rid, host, status });
-    }
+    if (resp.ok) text = await resp.text();
+    else logWarn('notice_source_bad_status', { rid, host, status });
   } catch (e) {
     logError('notice_source_fetch_failed', e, { rid, host });
+    return null;
+  }
+  if (!text) return null;
+
+  try {
+    const board = normalizeBoard(JSON.parse(text));
+    if (!board) {
+      logWarn('notice_source_bad_shape', { rid, host, body: clip(text, 160) });
+      return null;
+    }
+    return { board, raw: text, host };
+  } catch (e) {
+    // JSON 坏了别把坏内容发给客户端
+    logError('notice_source_bad_json', e, { rid, host, body: clip(text, 200) });
+    return null;
+  }
+}
+
+/** 按 KV → 仓库 → 空板的顺序取当前生效的公告 */
+async function readNoticeBoard(env, rid) {
+  const kv = await noticeFromKv(env, rid);
+  if (kv) return { board: kv.board, source: 'kv' };
+  const repo = await noticeFromRepo(env, rid);
+  if (repo) return { board: repo.board, source: 'repo' };
+  logWarn('notice_empty_board', { rid });
+  return { board: { code: 0, notices: [], message: '暂无公告' }, source: 'empty' };
+}
+
+// ==========================================
+// 3.6 公告后台：GET /notice/admin、/notice/admin.json
+// ==========================================
+/**
+ * 鉴权直接复用证书后台那一套：同一个 CERT_ADMIN_PASSWORD、同一个 sl_cert_admin
+ * 会话 Cookie（24 小时、HttpOnly、SameSite=Strict），登录限速也是同一份计数，
+ * 所以证书后台登录过的话这里免登录。
+ *
+ * 内容写到 KV 的 notice 键，客户端 /notice.json 会优先读它；每次覆盖前把旧值
+ * 存一份到 notice:rev:<ts>，只留最近 10 版（60 天过期），可以一键回滚。
+ */
+const NOTICE_MAX_ITEMS = 50;
+const NOTICE_MAX_BODY_CHARS = 12000;
+const NOTICE_MAX_BYTES = 256 * 1024;
+const NOTICE_REVS_KEY = 'notice:revs';
+const NOTICE_REV_PREFIX = 'notice:rev:';
+const NOTICE_REV_LIMIT = 10;
+const NOTICE_REV_TTL = 60 * 86400;
+
+async function noticeAdminPage(env, request, rid) {
+  const ip = clientIp(request);
+  if (!env.CERT_ADMIN_PASSWORD) {
+    logWarn('notice_admin_not_configured', { rid, ip: maskIp(ip) });
+    return new Response(
+      renderNotice('公告后台还没配置', [
+        'Worker 缺少环境变量 CERT_ADMIN_PASSWORD。',
+        '这个后台和证书后台共用同一个密码，先在 Cloudflare 的 Workers 设置里配好它再回来。'
+      ]),
+      { status: 503, headers: htmlHeaders() }
+    );
   }
 
-  if (text) {
-    try {
-      const parsed = JSON.parse(text);
-      const notices = Array.isArray(parsed)
-        ? parsed
-        : (parsed.notices || (parsed.data && parsed.data.notices) || []);
-      logInfo('notice_served', {
-        rid,
-        host,
-        source: 'repo',
-        count: Array.isArray(notices) ? notices.length : 0
-      });
-      return new Response(text, { status: 200, headers: jsonHeaders() });
-    } catch (e) {
-      // JSON 坏了别把坏内容发给客户端，直接走备份
-      logError('notice_source_bad_json', e, { rid, host, body: clip(text, 200) });
+  const exp = await verifySession(request, env);
+  if (!exp) {
+    const state = await readLoginState(env, ip);
+    const now = Date.now();
+    const lockedFor = state.locked_until && state.locked_until > now ? Math.ceil((state.locked_until - now) / 1000) : 0;
+    logInfo('notice_admin_need_login', { rid, ip: maskIp(ip), locked: Boolean(lockedFor) });
+    return new Response(
+      renderLogin({
+        next: '/notice/admin',
+        scope: 'notice',
+        lockedFor,
+        attemptsLeft: Math.max(0, LOGIN_MAX_FAILS - (state.fails || 0))
+      }),
+      { status: 200, headers: htmlHeaders() }
+    );
+  }
+
+  const data = await noticeAdminData(env, rid);
+  const hoursLeft = Math.max(1, Math.round((exp * 1000 - Date.now()) / 3600000));
+  logInfo('notice_admin_page', { rid, ip: maskIp(ip), source: data.source, count: data.board.notices.length });
+  return new Response(renderNoticeAdmin(data, hoursLeft, maskIp(ip)), { status: 200, headers: htmlHeaders() });
+}
+
+/** 后台页面要用的状态：生效来源、当前公告板、上次发布时间、可回滚的历史 */
+async function noticeAdminData(env, rid) {
+  const kv = await noticeFromKv(env, rid);
+  const revisions = await readNoticeRevisions(env, rid);
+  let board = { notices: [] };
+  let source = 'empty';
+  if (kv) {
+    board = kv.board;
+    source = 'kv';
+  } else {
+    const repo = await noticeFromRepo(env, rid);
+    if (repo) {
+      board = repo.board;
+      source = 'repo';
     }
   }
+  const savedAt = board.admin && typeof board.admin.saved_at === 'number' ? board.admin.saved_at : 0;
+  return {
+    source,
+    board,
+    saved_at: savedAt,
+    revisions,
+    limits: { notices: NOTICE_MAX_ITEMS, body: NOTICE_MAX_BODY_CHARS }
+  };
+}
 
-  if (env.CERTS) {
-    try {
-      const backup = await env.CERTS.get(NOTICE_BACKUP_KEY);
-      if (backup) {
-        logWarn('notice_served_from_kv', { rid, host });
-        return new Response(backup, { status: 200, headers: jsonHeaders() });
-      }
-    } catch (e) {
-      logWarn('notice_kv_read_failed', { rid, error: e && e.message });
+async function readNoticeRevisions(env, rid) {
+  if (!env.CERTS) return [];
+  try {
+    const revs = await env.CERTS.get(NOTICE_REVS_KEY, 'json');
+    return Array.isArray(revs) ? revs.filter((x) => typeof x === 'number') : [];
+  } catch (e) {
+    logWarn('notice_revs_read_failed', { rid, error: e && e.message });
+    return [];
+  }
+}
+
+/** 覆盖前把旧内容存一版，只留最近 10 版 */
+async function pushNoticeRevision(env, raw, rid) {
+  if (!env.CERTS || !raw) return;
+  try {
+    const ts = Date.now();
+    const prev = await readNoticeRevisions(env, rid);
+    const all = [ts].concat(prev.filter((x) => x !== ts));
+    const keep = all.slice(0, NOTICE_REV_LIMIT);
+    await env.CERTS.put(NOTICE_REV_PREFIX + ts, raw, { expirationTtl: NOTICE_REV_TTL });
+    for (const old of all.slice(NOTICE_REV_LIMIT)) {
+      await env.CERTS.delete(NOTICE_REV_PREFIX + old);
     }
+    await env.CERTS.put(NOTICE_REVS_KEY, JSON.stringify(keep));
+  } catch (e) {
+    // 历史存不下不该挡住发布
+    logWarn('notice_rev_push_failed', { rid, error: e && e.message });
+  }
+}
+
+/** 前台提交的 JSON 校验 + 规整，返回 { ok, board } 或 { ok:false, error } */
+function buildNoticeBoard(payload) {
+  const rawList = payload && Array.isArray(payload.notices) ? payload.notices : null;
+  if (!rawList) return { ok: false, error: '提交的数据里没有 notices 数组' };
+  if (!rawList.length) return { ok: false, error: '至少要留一条公告，全删了就直接点「改回仓库内容」' };
+  if (rawList.length > NOTICE_MAX_ITEMS) return { ok: false, error: `公告最多 ${NOTICE_MAX_ITEMS} 条` };
+
+  const notices = [];
+  const seen = new Set();
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    const at = `第 ${i + 1} 条`;
+    if (!item || typeof item !== 'object') return { ok: false, error: `${at}格式不对` };
+
+    const title = clip(String(item.title || '').trim(), 120);
+    if (!title) return { ok: false, error: `${at}还没写标题` };
+
+    const levelRaw = String(item.level || 'info').toLowerCase();
+    if (['info', 'warn', 'critical'].indexOf(levelRaw) < 0) {
+      return { ok: false, error: `${at}的等级只能是 info / warn / critical` };
+    }
+
+    let id = clip(String(item.id || '').trim(), 64);
+    if (id && !/^[A-Za-z0-9._:-]+$/.test(id)) {
+      return { ok: false, error: `${at}的 id 只能用字母、数字和 . _ : -` };
+    }
+    if (!id) id = `auto-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${i + 1}`;
+    if (seen.has(id)) return { ok: false, error: `${at}的 id 和前面重复了：${id}` };
+    seen.add(id);
+
+    let time = String(item.time || '').trim();
+    if (time && Number.isNaN(Date.parse(time))) {
+      return { ok: false, error: `${at}的时间看不懂，浏览器里的时间控件应该会给出标准格式` };
+    }
+    if (time) time = new Date(time).toISOString();
+
+    const body = clip(String(item.body || ''), NOTICE_MAX_BODY_CHARS);
+
+    const link = String(item.link || '').trim();
+    if (link && !/^https?:\/\/\S+$/i.test(link)) {
+      return { ok: false, error: `${at}的链接要 http:// 或 https:// 开头` };
+    }
+
+    notices.push({
+      id,
+      title,
+      level: levelRaw,
+      time: time || '',
+      body,
+      link,
+      link_text: link ? clip(String(item.link_text || '查看详情').trim() || '查看详情', 40) : '',
+      popup: Boolean(item.popup)
+    });
   }
 
-  logWarn('notice_empty_board', { rid, host, status });
-  return json({ code: 0, notices: [], message: '暂无公告' });
+  const board = {
+    updated: new Date().toISOString(),
+    notices,
+    admin: { saved_at: Date.now(), count: notices.length, source: 'notice-admin' }
+  };
+  const size = JSON.stringify(board).length;
+  if (size > NOTICE_MAX_BYTES) {
+    return { ok: false, error: `总长度 ${Math.round(size / 1024)} KB 超了上限 ${NOTICE_MAX_BYTES / 1024} KB，精简一下正文` };
+  }
+  return { ok: true, board };
+}
+
+/** POST /notice/admin.json：save / reset / restore，都要登录态 */
+async function noticeAdminAction(request, env, rid) {
+  const exp = await verifySession(request, env);
+  if (!exp) {
+    logWarn('notice_admin_action_unauthorized', { rid, ip: maskIp(clientIp(request)) });
+    return json({ code: -1, message: '登录已过期，刷新页面重新登录' }, 401);
+  }
+  // 同一站点的表单发不出这个头，等于顺手挡掉跨站伪造请求
+  if (request.headers.get('x-fetch') !== '1') {
+    logWarn('notice_admin_action_bad_header', { rid });
+    return json({ code: -1, message: '缺少 x-fetch 头，请用后台页面操作' }, 403);
+  }
+
+  let payload;
+  try {
+    payload = await request.json();
+  } catch (e) {
+    logWarn('notice_admin_action_bad_json', { rid, error: e && e.message });
+    return json({ code: -1, message: '请求体不是合法 JSON' }, 400);
+  }
+
+  const action = String((payload && payload.action) || 'save');
+
+  if (action === 'save') {
+    const built = buildNoticeBoard(payload);
+    if (!built.ok) {
+      logWarn('notice_admin_invalid', { rid, error: built.error });
+      return json({ code: -1, message: built.error }, 400);
+    }
+    const prev = await env.CERTS.get(NOTICE_BACKUP_KEY);
+    await env.CERTS.put(NOTICE_BACKUP_KEY, JSON.stringify(built.board));
+    if (prev) await pushNoticeRevision(env, prev, rid);
+    logInfo('notice_admin_saved', {
+      rid,
+      count: built.board.notices.length,
+      bytes: JSON.stringify(built.board).length,
+      ip: maskIp(clientIp(request))
+    });
+    return json({ code: 0, message: '已发布', data: await noticeAdminData(env, rid) });
+  }
+
+  if (action === 'reset') {
+    const prev = await env.CERTS.get(NOTICE_BACKUP_KEY);
+    await env.CERTS.delete(NOTICE_BACKUP_KEY);
+    if (prev) await pushNoticeRevision(env, prev, rid);
+    logInfo('notice_admin_reset', { rid, had: Boolean(prev), ip: maskIp(clientIp(request)) });
+    const data = await noticeAdminData(env, rid);
+    return json({ code: 0, message: '已改回仓库内容', data });
+  }
+
+  if (action === 'restore') {
+    const ts = Number(payload && payload.ts);
+    if (!Number.isFinite(ts) || ts <= 0) {
+      logWarn('notice_admin_restore_bad_ts', { rid, ts: payload && payload.ts });
+      return json({ code: -1, message: '没指定要恢复哪一版' }, 400);
+    }
+    const raw = await env.CERTS.get(NOTICE_REV_PREFIX + ts);
+    if (!raw) {
+      logWarn('notice_admin_restore_missing', { rid, ts });
+      return json({ code: -1, message: '那一版找不到了，历史只留最近 10 版（60 天过期）' }, 404);
+    }
+    const board = normalizeBoard(JSON.parse(raw));
+    if (!board) {
+      logError('notice_admin_restore_bad_shape', new Error('历史版本结构不对'), { rid, ts });
+      return json({ code: -1, message: '那一版的内容已经坏了，恢复不了' }, 422);
+    }
+    const prev = await env.CERTS.get(NOTICE_BACKUP_KEY);
+    await env.CERTS.put(NOTICE_BACKUP_KEY, raw);
+    if (prev && prev !== raw) await pushNoticeRevision(env, prev, rid);
+    logInfo('notice_admin_restore', { rid, ts, count: board.notices.length, ip: maskIp(clientIp(request)) });
+    return json({ code: 0, message: '已恢复', data: await noticeAdminData(env, rid) });
+  }
+
+  logWarn('notice_admin_unknown_action', { rid, action });
+  return json({ code: -1, message: `不认识的操作：${clip(action, 32)}` }, 400);
+}
+
+/** GET /notice/admin.json：后台页面刷新时用，和 POST 同一套登录态 */
+async function noticeAdminState(request, env, rid) {
+  const exp = await verifySession(request, env);
+  if (!exp) return json({ code: -1, message: '登录已过期' }, 401);
+  const data = await noticeAdminData(env, rid);
+  return json({ code: 0, data: { ...data, hours_left: Math.max(1, Math.round((exp * 1000 - Date.now()) / 3600000)) } });
+}
+
+/** 后台页面骨架：数据走 window.__NOTICE__，前端逻辑在 notice_admin.js 里 */
+function renderNoticeAdmin(data, hoursLeft, ipText) {
+  const payload = JSON.stringify({
+    source: data.source,
+    board: data.board,
+    saved_at: data.saved_at,
+    revisions: data.revisions,
+    limits: data.limits
+  }).replace(/</g, '\\u003c');
+  const savedHint = data.saved_at
+    ? `上次发布 <b>${esc(formatTime(new Date(data.saved_at).toISOString()))} UTC</b>，当前 ${data.board.notices.length} 条`
+    : '';
+  const sourceTagText = data.source === 'kv' ? 'KV 已接管' : data.source === 'repo' ? '仓库文件' : '空公告板';
+  const sourceTagClass = data.source === 'kv' ? 'badge l3' : 'badge l1';
+
+  return `${pageHead('公告后台 · SimpleLogin')}
+<header>
+  <div class="bar notice-bar">
+    <span class="mark">SL</span>
+    <span class="brand">SimpleLogin<span>公告后台</span></span>
+    <div class="bar-right">
+      <span class="session">会话剩 ${hoursLeft} 小时${ipText ? ` · ${esc(ipText)}` : ''}</span>
+      <a class="ghost-btn" href="/notice.json" target="_blank" rel="noreferrer">客户端看到的</a>
+      <a class="ghost-btn" href="/cert/admin">证书后台</a>
+      <a class="ghost-btn" href="/cert/logout" title="退出后证书后台也会一起退出">退出登录</a>
+    </div>
+  </div>
+</header>
+<main class="wrap" id="notice-main">
+  <h1>公告后台 <span id="n-source-tag" class="${sourceTagClass}">${esc(sourceTagText)}</span></h1>
+  <p class="sub">
+    改完点「保存并发布」，内容写进 Workers KV，客户端下次启动自动拉到新的；
+    不发布就点「改回仓库内容」，客户端立刻读回仓库里的 notice/notice.json。
+    发布时间、等级、正文都按客户端的渲染规则来预览。
+  </p>
+  <p class="saved-hint" id="n-savedat">${savedHint}</p>
+  <div id="n-banner"></div>
+  <div class="toolbar">
+    <button class="tbtn primary" id="n-save" type="button">保存并发布</button>
+    <button class="tbtn" id="n-add" type="button">＋ 新增公告</button>
+    <span class="state" id="n-state"><span class="pip"></span>读取中…</span>
+    <span class="spacer"></span>
+    <button class="tbtn" id="n-rev" type="button">恢复上一版</button>
+    <button class="tbtn" id="n-reset" type="button">改回仓库内容</button>
+    <button class="tbtn" id="n-export" type="button">导出 JSON</button>
+    <button class="tbtn" id="n-import-btn" type="button">导入 JSON</button>
+    <input class="file-pick" id="n-import-file" type="file" accept="application/json,.json">
+  </div>
+  <div id="n-list"></div>
+  <div id="n-toast" class="toast"></div>
+</main>
+<script>window.__NOTICE__ = ${payload};</script>
+<script>${NOTICE_ADMIN_UI_JS}</script>
+</body>
+</html>`;
 }
 
 // ==========================================
@@ -1347,6 +1715,7 @@ function pageCss() {
   }
   ${CERT_HOME_CSS}
   ${SITE_CSS}
+  ${NOTICE_ADMIN_CSS}
   `;
 }
 
@@ -1362,11 +1731,11 @@ function pageHead(title) {
 <body>`;
 }
 
-function brandBar(right) {
+function brandBar(right, label) {
   return `<header>
   <div class="bar">
     <span class="mark">SL</span>
-    <span class="brand">SimpleLogin<span>证书工具</span></span>
+    <span class="brand">SimpleLogin<span>${esc(label || '证书工具')}</span></span>
     ${right ? `<div class="bar-right">${right}</div>` : ''}
   </div>
 </header>`;
@@ -1388,20 +1757,25 @@ ${brandBar('')}
 // ==========================================
 // 5.3 登录页
 // ==========================================
-function renderLogin({ error, lockedFor, attemptsLeft, next }) {
+function renderLogin({ error, lockedFor, attemptsLeft, next, scope }) {
   const locked = lockedFor > 0;
   const target = safeNext(next);
+  const isNotice = scope === 'notice';
+  const cardTitle = isNotice ? '登录公告后台' : '登录证书后台';
+  const cardHint = isNotice
+    ? '公告内容只对管理员可见，登录状态保留 24 小时，和证书后台共用一个密码。'
+    : '上报记录只对管理员可见，登录状态保留 24 小时。';
   const attemptsTip =
     !error && attemptsLeft < LOGIN_MAX_FAILS
       ? `<p class="hint">还能再试 ${attemptsLeft} 次，超过会被临时锁定。</p>`
       : '';
-  return `${pageHead('登录 · 证书后台')}
-${brandBar('')}
+  return `${pageHead(`登录 · ${isNotice ? '公告后台' : '证书后台'}`)}
+${brandBar('', isNotice ? '公告后台' : '证书工具')}
 <main class="login-main">
   <form class="login-card" id="login" method="post" action="/cert/login" novalidate>
     <span class="mark" style="width:30px;height:30px;border-radius:8px;font-size:14px">SL</span>
-    <h2>登录证书后台</h2>
-    <p class="hint">上报记录只对管理员可见，登录状态保留 24 小时。</p>
+    <h2>${cardTitle}</h2>
+    <p class="hint">${cardHint}</p>
     <input type="hidden" name="next" value="${esc(target)}">
     ${error ? `<p class="err" role="alert">${esc(error)}${locked ? ` · <span id="cd">${lockedFor}</span> 秒后可再试` : ''}</p>` : ''}
     <div class="field">
