@@ -10,7 +10,9 @@ codegen-units = 16
 lto = false
 incremental = true
 
-[build-dependencies]
+# winres 只能在 Windows 上编（它自己就依赖 winapi），挪到目标平台条件里，
+# 否则 macOS / Linux 光是编译 build script 就会失败，堵住跨平台构建
+[target.'cfg(windows)'.build-dependencies]
 winres = "0.1.12"
 
 [dependencies]

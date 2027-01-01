@@ -137,6 +137,19 @@ fn system_theme_fallback() -> Option<egui::Theme> {
     }
     let theme = query_linux_theme();
     *cache = Some((Instant::now(), theme));
+
+    // 只在结果变化时记一行：用户反馈「Linux 认不认系统主题」时，
+    // 让他把日志里这一行发过来就够了，不用猜到底是没探测到还是探测错了
+    static LAST_LOGGED: Mutex<Option<Option<egui::Theme>>> = Mutex::new(None);
+    let mut last = LAST_LOGGED.lock().unwrap_or_else(|e| e.into_inner());
+    if *last != Some(theme) {
+        match theme {
+            Some(t) => tracing::info!("Linux 系统主题探测结果：{t:?}"),
+            None => tracing::info!("Linux 系统主题探测不到，回落到 winit 上报的值"),
+        }
+        *last = Some(theme);
+    }
+
     theme
 }
 

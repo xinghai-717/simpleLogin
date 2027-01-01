@@ -1,0 +1,54 @@
+name: macOS 构建探测
+
+# 只手动触发：现在的发布产物是 Windows，macOS 能不能编过还没结论。
+# 这个工作流就是拿去拿事实的（issue #30），跑完把错误贴到 issue 上再决定要不要排期，
+# 挂日常 CI 只会每天红一片，所以不挂 push。
+on:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+jobs:
+  macos-probe:
+    name: macOS arm64 probe (debug)
+    runs-on: macos-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.0
+
+      - name: 缓存 cargo 与 target
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-arm64-probe
+
+      - name: 显示工具链信息
+        run: |
+          rustc -vV
+          cargo -V
+          sw_vers
+
+      - name: 试编译（不要求成功，只为收集错误）
+        run: |
+          export SIMPLELOGIN_BUILD_SHA="${{ github.sha }}"
+          export SIMPLELOGIN_BUILD_TIME="$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')"
+          cargo build --locked --bins 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
+
+      - name: 存档编译日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build-log
+          path: build.log
+          if-no-files-found: warn
+          retention-days: 7
