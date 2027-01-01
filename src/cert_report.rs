@@ -45,9 +45,19 @@ pub fn report_if_licensed() {
         }
     };
 
+    // reqwest 没开 json feature，自己序列化后按原始字节发，省一个依赖特性
+    let body = match serde_json::to_vec(&payload) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::debug!("证书上报序列化失败: {e}");
+            return;
+        }
+    };
+
     match client
         .post(REPORT_URL)
-        .json(&payload)
+        .header("content-type", "application/json")
+        .body(body)
         .send()
         .and_then(|r| r.error_for_status())
     {
