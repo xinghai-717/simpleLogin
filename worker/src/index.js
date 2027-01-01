@@ -120,7 +120,7 @@ async function route(request, env, url, rid, ctx) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, rid, ctx);
+      return proxyExe(request, env, rid, ctx, '');
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -152,9 +152,15 @@ async function route(request, env, url, rid, ctx) {
       return certAdminPage(env, request, rid);
     case '/cert/list.json':
       return certListJson(env, request, rid);
-    default:
+    default: {
+      // 版本化下载地址：/exe/<sha 前 16 位>/simplelogin.exe。
+      // 版本写进路径而不是 query，是因为这个 zone 上 query 不参与缓存键
+      // （实测不同 ?v= 落在同一条缓存里），只有路径变了才真的换缓存
+      const m = url.pathname.match(/^\/exe\/([0-9a-zA-Z_.-]{6,64})\/simplelogin\.exe$/);
+      if (m) return proxyExe(request, env, rid, ctx, m[1]);
       logInfo('not_found', { rid, path: url.pathname, method: request.method });
       return new Response('Not Found', { status: 404 });
+    }
   }
 }
 
@@ -276,7 +282,9 @@ function versionedAssetUrl(url, sha) {
   }
   if (parsed.hostname !== 'simplelogin.wrh6.qzz.io') return raw;
   if (parsed.pathname !== '/simplelogin.exe') return raw;
-  parsed.searchParams.set('v', sha.slice(0, 16));
+  // 版本写进路径：这个 zone 上 query 不进缓存键，只有路径变了才换缓存
+  parsed.pathname = `/exe/${sha.slice(0, 16)}/simplelogin.exe`;
+  parsed.search = '';
   return parsed.toString();
 }
 
@@ -785,18 +793,18 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, rid, ctx) {
+async function proxyExe(request, env, rid, ctx, pathRev) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
 
   // 包地址带内容版本号（?v=<sha256 前 16 位>）时按版本长缓存边缘：
   // 同一个版本永远是同一份字节，换版本 manifest 会给新 key，不会把旧包发出去
-  const rev = (new URL(request.url).searchParams.get('v') || '').trim().slice(0, 40);
+  // 版本号优先取路径里的（/exe/<sha>/simplelogin.exe），兼容老客户端带的 ?v=
+  const rev = String(pathRev || '').trim().slice(0, 64)
+    || (new URL(request.url).searchParams.get('v') || '').trim().slice(0, 64);
   const ttl = rev ? EXE_CACHE_SECONDS : EXE_CACHE_SECONDS_SHORT;
-  // 缓存键必须自己指定：直接拿 URL 当键的话，实测这个 zone 上不同的 query
-  // 会落到同一条缓存（age 一模一样），换版本时边缘就会继续发旧包。
-  // 这里把版本号写进键里，一个版本一条缓存，绝对不串
+  // 子请求缓存键也按版本号分开，跟外层路径缓存对齐
   const cacheKeyUrl = `https://${new URL(request.url).host}/__exe/${rev || 'latest'}`;
   const edgeOpts = {
     cacheEverything: true,
@@ -827,10 +835,13 @@ async function proxyExe(request, env, rid, ctx) {
     try {
       const hit = await cache.match(cacheKeyUrl);
       if (!hit) {
+        const selfWarmUrl = `https://${new URL(request.url).host}/exe/${rev}/simplelogin.exe`;
         ctx.waitUntil(
           (async () => {
-            const warm = await fetch(RELEASE_DIRECT_URL, {
-              redirect: 'follow',
+            // 打自己的版本化地址：走一遍正常的代理逻辑，让外层按路径的缓存也存下来；
+            // 带上 x-warm 防止再触发一次预热（无兔子洞）
+            const warm = await fetch(selfWarmUrl, {
+              headers: { 'x-warm': '1' },
               cf: { cacheEverything: true, cacheKey: cacheKeyUrl, cacheTtl: ttl }
             });
             if (!warm.ok) return;
