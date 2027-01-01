@@ -168,6 +168,22 @@ impl UpdateManager {
         false
     }
 
+    /// 更新线程是否正在跑（检查中、下载中、安装中、等取消收尾）。
+    ///
+    /// 只有这几种状态才算「忙」：UpToDate / Available / Error / TestPassed 都是
+    /// 已经收尾的终态，通道也清掉了，这时候再点检查更新或强制测试是安全的。
+    /// ReadyToRestart 也算忙：手里已经攥着一个待安装的包，再拉一次会把它顶掉。
+    pub fn is_busy(&self) -> bool {
+        matches!(
+            self.state,
+            UpdateState::Checking
+                | UpdateState::Downloading { .. }
+                | UpdateState::Installing { .. }
+                | UpdateState::Cancelling
+                | UpdateState::ReadyToRestart
+        )
+    }
+
     pub fn start_check(&mut self, auto_download: bool, auto_restart: bool) {
         self.start_check_ext(auto_download, auto_restart, None);
     }

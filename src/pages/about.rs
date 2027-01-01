@@ -452,11 +452,9 @@ impl AboutPage {
             );
             ui.add_space(6.0);
 
-            // 有任务在跑就不让再点，避免同时开两个更新线程踩临时文件
-            let busy = !matches!(
-                update_manager.state,
-                UpdateState::Idle | UpdateState::TestPassed { .. }
-            );
+            // 只有更新线程真在跑的时候才禁点：检查完落到「已是最新版本」或「出错」
+            // 都属于终态，这时候点测试是安全的，不该把按钮一直灰着
+            let busy = update_manager.is_busy();
             let _ = ui.add_enabled_ui(!busy, |ui| {
                 if ui.button("测试下载（不安装）").clicked() {
                     update_manager
