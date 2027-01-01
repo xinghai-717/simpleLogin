@@ -58,6 +58,11 @@ const RELEASE_ASSET = 'simplelogin.exe';
 const RELEASE_DIRECT_URL =
   `https://github.com/${RELEASE_REPO}/releases/latest/download/${RELEASE_ASSET}`;
 
+// 安装包在边缘缓存多久：带 ?v=<sha 前 16 位> 的地址按版本长缓存（7 天），
+// 不带版本号的留 5 分钟，避免换版本时边缘还在发旧包
+const EXE_CACHE_SECONDS = 604800;
+const EXE_CACHE_SECONDS_SHORT = 300;
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -106,7 +111,7 @@ async function route(request, env, url, rid) {
     case '/simple_login':
       return pclManifest(env, rid);
     case '/simplelogin.exe':
-      return proxyExe(request, env, rid);
+      return proxyExe(request, env, ctx, rid);
     case '/cert/ban.json':
       return proxyJsonSource(env, 'BAN_SOURCE_URL', DEFAULT_BAN_URL, '黑名单', rid);
     case '/cert/hwid.json':
@@ -223,12 +228,13 @@ async function pclManifest(env, rid) {
     return json({ code: -1, message: '更新清单缺少 version 或 packages' }, 502);
   }
 
+  const sha = String(pkg.checksum || '').replace(/^sha256:/i, '').toLowerCase();
   const data = {
     version_name: 'Releases',
     version: String(manifest.version),
-    sha256: String(pkg.checksum || '').replace(/^sha256:/i, ''),
+    sha256: sha,
     release_note: manifest.notes || '',
-    url: pkg.url,
+    url: versionedAssetUrl(pkg.url, sha),
     force_update: Boolean(manifest.force_update)
   };
 
@@ -246,6 +252,23 @@ async function pclManifest(env, rid) {
   if (pkg.url_github) data.url_github = String(pkg.url_github);
 
   return json({ code: 0, data });
+}
+
+// 下载地址指回本站时补上内容版本号：边缘缓存可以按版本长缓存，
+// 换版本会自动换 key，老客户端仍然只认 url 字段，不受影响
+function versionedAssetUrl(url, sha) {
+  const raw = String(url || '');
+  if (!raw || !sha) return raw;
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    return raw;
+  }
+  if (parsed.hostname !== 'simplelogin.wrh6.qzz.io') return raw;
+  if (parsed.pathname !== '/simplelogin.exe') return raw;
+  parsed.searchParams.set('v', sha.slice(0, 16));
+  return parsed.toString();
 }
 
 // 拉清单文本，失败直接给好 Response
@@ -753,10 +776,19 @@ function renderNoticeAdmin(data, hoursLeft, ipText) {
 // ==========================================
 // 4. 流式代理 simplelogin.exe
 // ==========================================
-async function proxyExe(request, env, rid) {
+async function proxyExe(request, env, ctx, rid) {
   const cache = caches.default;
   // 不能拿原请求构造：Cache API 只认 GET，HEAD 请求传给 cache.match/put 会直接抛异常
   const cacheKey = new Request('https://simplelogin.wrh6.qzz.io/__release-lookup');
+
+  // 包地址带内容版本号（?v=<sha256 前 16 位>）时按版本长缓存边缘：
+  // 同一个版本永远是同一份字节，换版本 manifest 会给新 key，不会把旧包发出去
+  const rev = (new URL(request.url).searchParams.get('v') || '').trim().slice(0, 40);
+  const ttl = rev ? EXE_CACHE_SECONDS : EXE_CACHE_SECONDS_SHORT;
+  const edgeOpts = {
+    cacheEverything: true,
+    cacheTtlByStatus: { '200-299': ttl, '300-399': 60, '400-599': 30 }
+  };
 
   const fwd = new Headers();
   for (const h of ['range', 'if-range', 'if-none-match', 'if-modified-since']) {
@@ -767,7 +799,7 @@ async function proxyExe(request, env, rid) {
   // 先打直链：公开仓库的 releases/latest/download/<asset> 不需要 token，
   // 也不吃 API 速率限制。之前只走 API，token 一过期整条下载链就 401 挂掉。
   let assetUrl = RELEASE_DIRECT_URL;
-  let file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
+  let file = await fetch(assetUrl, { headers: fwd, redirect: 'follow', cf: edgeOpts });
   if (!file.ok && file.status !== 206) {
     logWarn('release_direct_failed', {
       rid,
@@ -819,9 +851,10 @@ async function proxyExe(request, env, rid) {
         })
       );
     }
+    // 只有走了 API 回落才需要重新抓：直链那次拿到的 body 直接往下用，
+    // 以前这里无条件再抓一遍，等于每个请求都从 GitHub 拉两份整包
+    file = await fetch(assetUrl, { headers: fwd, redirect: 'follow', cf: edgeOpts });
   }
-
-  file = await fetch(assetUrl, { headers: fwd, redirect: 'follow' });
   if (!file.ok && file.status !== 206) {
     logError('release_download_failed', null, {
       rid,
@@ -859,6 +892,12 @@ async function proxyExe(request, env, rid) {
   const outHeaders = new Headers(file.headers);
   outHeaders.set('Access-Control-Allow-Origin', '*');
   outHeaders.set('Content-Disposition', 'attachment; filename="simplelogin.exe"');
+  // 带版本号的地址内容不会变，让边缘和浏览器都长缓存；不带版本号的留短 TTL，
+  // 免得下次发版时有人从缓存里下到旧包
+  outHeaders.set(
+    'Cache-Control',
+    rev ? `public, max-age=${EXE_CACHE_SECONDS}, immutable` : `public, max-age=${EXE_CACHE_SECONDS_SHORT}`
+  );
 
   return new Response(file.body, {
     status: file.status,
