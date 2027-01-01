@@ -57,7 +57,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           # 产物名里带日期（北京时间），方便在 SF 的 debug 目录里一眼看出是哪天的构建
-          $stamp = (Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy-MM-dd")
+          $stamp = (Get-Date).ToUniversalTime().AddHours(8).ToString("yyyy_MM_dd_HH_mm")
           $exe = "simplelogin_debug_$stamp.exe"
           Copy-Item -LiteralPath "target\debug\simple_login.exe" -Destination "dist\$exe" -Force
           $hash = (Get-FileHash -LiteralPath "dist\$exe" -Algorithm SHA256).Hash.ToLower()
@@ -70,8 +70,9 @@ jobs:
             "built: $stamp (Asia/Shanghai)"
             "sha256: $hash  $exe  size=$size"
           )
-          Set-Content -LiteralPath "dist\SHA256.txt" -Value $lines -Encoding utf8
-          Get-Content "dist\SHA256.txt"
+          # FRS 那边不允许覆盖同名文件，校验文件也跟着带时间戳
+          Set-Content -LiteralPath "dist\SHA256_$stamp.txt" -Value $lines -Encoding utf8
+          Get-Content "dist\SHA256_$stamp.txt"
           "exe=$exe" >> $env:GITHUB_OUTPUT
 
       - name: 上传产物
@@ -80,7 +81,7 @@ jobs:
           name: simplelogin-debug-x64
           path: |
             dist/${{ steps.pack.outputs.exe }}
-            dist/SHA256.txt
+            dist/SHA256_*.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -92,9 +93,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       SF_USER: ${{ secrets.SOURCEFORGE_USER || 'xinghai' }}
-      SF_WEB_HOST: web.sourceforge.net
-      # SF 项目网页空间的 debug 目录，对外就是 https://simplelogin.sourceforge.io/debug/
-      SF_DEBUG_PATH: /home/project-web/simplelogin/htdocs/debug/
+      SF_PROJECT: simplelogin
+      # FRS（文件发布库）用 <用户名>,<项目名> 登录，路径是 /home/pfs/project/<项目>/...
+      SF_FRS_HOST: frs.sourceforge.net
+      SF_DEBUG_PATH: /home/pfs/project/simplelogin/Debug/Windows
     steps:
       - name: 取回 Windows 产物
         uses: actions/download-artifact@v4
@@ -128,31 +130,54 @@ jobs:
 
           # SourceForge 官方公布的主机指纹（2026-12 实测一致）
           cat > ~/.ssh/known_hosts <<'EOF'
-          web.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
-          web.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
-          web.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
+          frs.sourceforge.net ssh-rsa AAAAB3NzaC1yc2EAAAABIwAAAQEA2uifHZbNexw6cXbyg1JnzDitL5VhYs0E65Hk/tLAPmcmm5GuiGeUoI/B0eUSNFsbqzwgwrttjnzKMKiGLN5CWVmlN1IXGGAfLYsQwK6wAu7kYFzkqP4jcwc5Jr9UPRpJdYIK733tSEmzab4qc5Oq8izKQKIaxXNe7FgmL15HjSpatFt9w/ot/CHS78FUAr3j3RwekHCm/jhPeqhlMAgC+jUgNJbFt3DlhDaRMa0NYamVzmX8D47rtmBbEDU3ld6AezWBPUR5Lh7ODOwlfVI58NAf/aYNlmvl2TZiauBCTa7OPYSyXJnIPbQXg6YQlDknNCr0K769EjeIlAfY87Z4tw==
+          frs.sourceforge.net ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCwsY6sZT4MTTkHfpRzYjxG7mnXrGL74RCT2cO/NFvRrZVNB5XNwKNn7G5fHbYLdJ6UzpURDRae1eMg92JG0+yo=
+          frs.sourceforge.net ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOQD35Ujalhh+JJkPvMckDlhu4dS7WH6NsOJ15iGCJLC
           EOF
           chmod 600 ~/.ssh/known_hosts
 
-      - name: 上传 exe
+      - name: 上传 exe 到 FRS
         if: steps.cred.outputs.have == '1'
         run: |
-          set -euo pipefail
+          set -uo pipefail
           ls -lh dist
-          # 不 --delete：历史 debug 包留着，免得刚传上去就把别人的链接删了
-          rsync -avz --chmod=F644 \
-            -e "ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-            dist/ "$SF_USER@$SF_WEB_HOST:$SF_DEBUG_PATH"
+          SSH_CMD="ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
+          # FRS 的登录名是 <用户名>,<项目名>；--mkpath 让缺失的 Debug/Windows 自动建出来。
+          # 不 --delete：历史 debug 包留着，免得刚传上去就把旧链接删了。
+          tries=(
+            "$SF_USER,$SF_PROJECT@$SF_FRS_HOST:$SF_DEBUG_PATH"
+            "$SF_USER@$SF_FRS_HOST:$SF_DEBUG_PATH"
+            "$SF_USER@web.sourceforge.net:$SF_DEBUG_PATH"
+          )
+          ok=0
+          for dest in "${tries[@]}"; do
+            echo "── 尝试 $dest"
+            if rsync -avz --mkpath --chmod=F644 -e "$SSH_CMD" dist/ "$dest"; then
+              echo "::notice::上传成功：$dest"
+              ok=1
+              break
+            fi
+            echo "   失败，换下一种写法"
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::三种写法都失败，检查 SOURCEFORGE_SSH_KEY 是否与 SourceForge 账户上的公钥配对、以及 FRS 的 Debug/Windows 目录是否可写"
+            exit 1
+          fi
 
       - name: 复核远端文件
         if: steps.cred.outputs.have == '1'
         run: |
           set -uo pipefail
-          # SF 网页空间是受限 shell（不让 ls），列目录只能借 rsync 的通道
-          rsync --list-only \
-            -e "ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
-            "$SF_USER@$SF_WEB_HOST:$SF_DEBUG_PATH" || echo "::warning::远端列目录失败（上传步骤本身已成功）"
-          echo "::notice::debug 包地址 https://simplelogin.sourceforge.io/debug/"
+          # FRS 是受限 shell（不让 ls），列目录只能借 rsync 的通道
+          for u in "$SF_USER,$SF_PROJECT@$SF_FRS_HOST" "$SF_USER@$SF_FRS_HOST"; do
+            echo "── $u"
+            if rsync --list-only \
+              -e "ssh -i $HOME/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+              "$u:$SF_DEBUG_PATH"; then
+              break
+            fi
+          done
+          echo "::notice::文件发布页 https://sourceforge.net/projects/simplelogin/files/Debug/Windows/"
 
   linux-debug:
     name: Linux x86_64-unknown-linux-gnu (debug)
