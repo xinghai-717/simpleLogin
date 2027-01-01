@@ -414,20 +414,10 @@ fn notice_card(
         }
         let _ = response.on_hover_text(if open { "点击收起" } else { "点击展开" });
 
-        if open && !item.body.trim().is_empty() {
+        // 正文和链接都由 notice_body 出，别在这再加一次，不然会顶出两条一样的链接
+        if open {
             ui.add_space(6.0);
             notice_body(ui, item, cache);
-        }
-
-        if open {
-            if let Some(link) = &item.link {
-                ui.add_space(6.0);
-                if gh::link(ui, item.link_text.clone()).clicked() {
-                    if let Err(e) = open::that(link) {
-                        tracing::warn!("打开公告链接失败: {e}");
-                    }
-                }
-            }
         }
     });
 }
@@ -458,13 +448,40 @@ fn notice_body(ui: &mut egui::Ui, item: &Notice, cache: &mut egui_commonmark::Co
     if !item.body.trim().is_empty() {
         egui_commonmark::CommonMarkViewer::new().show(ui, cache, item.body.as_str());
     }
+    // 正文里已经写了同一个链接就不再补一条，免得卡片里顶出两个「打开 issue #30」
+    if body_already_links(item) {
+        return;
+    }
     if let Some(link) = &item.link {
+        ui.add_space(6.0);
         if gh::link(ui, item.link_text.clone()).clicked() {
             if let Err(e) = open::that(link) {
                 tracing::warn!("打开公告链接失败: {e}");
             }
         }
     }
+}
+
+/// 正文自己已经把这条链接写出来了（完整 URL 或者单独一行的同款文案）
+fn body_already_links(item: &Notice) -> bool {
+    let Some(link) = item.link.as_deref() else {
+        return false;
+    };
+    let link = link.trim();
+    if link.is_empty() {
+        return false;
+    }
+    if item.body.contains(link) {
+        return true;
+    }
+    // 大小写、末尾斜杠不一样也算同一条，别为了一个 / 又冒出第二个按钮
+    let body = item.body.to_ascii_lowercase();
+    let target = link.trim_end_matches('/').to_ascii_lowercase();
+    if !target.is_empty() && body.contains(target.as_str()) {
+        return true;
+    }
+    let text = item.link_text.trim();
+    !text.is_empty() && item.body.lines().any(|l| l.trim() == text)
 }
 
 fn level_color(level: Level, p: &gh::Palette) -> egui::Color32 {
