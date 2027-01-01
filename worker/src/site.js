@@ -101,6 +101,8 @@ export const SITE_CSS = String.raw`
   .step p { margin: 0; font-size: 12.8px; line-height: 1.65; color: var(--muted); }
   .step a { color: var(--link); text-decoration: none; }
   .step a:hover { text-decoration: underline; }
+  /* 三步之后给 wiki 留个入口：左侧对齐，跟上方卡片网格左边缘齐平 */
+  .quickstart-more { margin-top: 16px; display: flex; align-items: center; gap: 10px; }
 
   .site-foot {
     margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--hairline);
@@ -200,6 +202,9 @@ export function siteBody(meta) {
       <h3>可选：导入授权</h3>
       <p>管理员给了证书就用「设置 → 授权信息」导入；普通使用不需要授权。</p>
     </div>
+  </div>
+  <div class="quickstart-more">
+    <a class="btn-lg ghost" href="https://simplelogin.sourceforge.io/wiki" target="_blank" rel="noreferrer">跳转 wiki</a>
   </div>
 
   <div class="site-foot">
