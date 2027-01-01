@@ -7,15 +7,16 @@ use crate::update_provider::{lan_manifest_url, pcl_manifest_url, test_manifest_u
 
 /// 分片并发下载的并发连接数
 ///
-/// 单连接吞吐受 RTT 和链路抖动限制，实测 37 MB 的包单流 657 KB/s、
-/// 4~6 路并发能到 6 MB/s 量级。4 是兼顾速度和对服务端压力的折中值。
-const CHUNK_CONCURRENCY: usize = 4;
+/// 每片都要先付一次固定首字节时间（实测约 1.3~1.4 秒，主要是云端去 GitHub 建连取流），
+/// 所以并发要够多才摊得平这个开销。实测 37 MB 整包（云端 Worker）：
+/// 单流 6.7 MB/s、4 路 4 MiB 只有 4.4、8 路 8 MiB 到 10.1。取 8 路。
+const CHUNK_CONCURRENCY: usize = 8;
 
 /// 单个分片的字节数
 ///
-/// 4 MiB 时 37 MB 的包只切 9 片，进度不至于一格一格跳；再大切片变少、进度变粗，
-/// 再小则并发请求数增加而收益递减。
-const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+/// 片太小是负优化：4 MiB 的片传输本身只要 0.5 秒，却要先等 1.4 秒首字节。
+/// 8 MiB 能把首字节开销摊到 25% 左右；再大则切片变少、进度变粗（37 MB 只切 5 片）。
+const CHUNK_SIZE: usize = 8 * 1024 * 1024;
 
 /// 是否还有更新线程在跑（取消是异步的，界面放开后线程可能还卡在连接上）
 static WORKER_BUSY: AtomicBool = AtomicBool::new(false);
