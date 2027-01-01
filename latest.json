@@ -6,6 +6,7 @@
   "packages": {
     "x86_64-pc-windows-msvc": {
       "url": "https://simplelogin.wrh6.qzz.io/simplelogin.exe",
+      "url_github": "https://github.com/xinghai-717/simpleLogin/releases/download/v4.0.0/simplelogin.exe",
       "signature": "2EK8Ah3Z9wvexnvgylDBN6UONIAy4Mw6mFZELlI7zeZp/0XulynbrS+Et5s+KyMH8wIi3Yb9dKUvPuu3cX+sAg==",
       "checksum": "sha256:535e0baaf76256d9aff862f62dcf0f2389e9bc07333b19f19280b56e64615a5f",
       "package_type": "binary",
