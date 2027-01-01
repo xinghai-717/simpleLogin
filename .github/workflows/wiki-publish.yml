@@ -86,8 +86,19 @@ jobs:
       - name: 复核远端文件
         if: steps.cred.outputs.have == '1'
         run: |
-          ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            "$SF_USER@$SF_WEB_HOST" "ls -la $SF_WEB_PATH"
+          # SourceForge 的网页空间是受限 shell（只让传文件，不让 ls 这类命令），
+          # 所以列目录也只能借 rsync 自己的通道。
+          echo "远端文件："
+          rsync --list-only \
+            -e "ssh -i ~/.ssh/sf_web -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes" \
+            "$SF_USER@$SF_WEB_HOST:$SF_WEB_PATH" || echo "::warning::远端列目录失败（上传步骤本身已成功）"
+
+          # 顺带探一下页面；Cloudflare 可能拦 CI 的请求，所以只警告不判失败
+          for path in "" "license.html" "style.css"; do
+            code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://simplelogin.sourceforge.io/wiki/$path" || echo 000)
+            echo "/wiki/$path -> HTTP $code"
+            [ "$code" = "200" ] || echo "::warning::/wiki/$path 返回 $code（不算失败）"
+          done
 
       - name: 说明访问地址
         run: echo "::notice::手册地址 https://simplelogin.sourceforge.io/wiki/"
