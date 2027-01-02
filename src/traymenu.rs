@@ -575,7 +575,7 @@ mod win32 {
     /// （`viewport().visible()` 一直是 false），所以直接问系统、直接在系统层面收起来。
     /// 返回 true 表示这一帧确实被迫收起了一次。
     pub fn hide_main_window() -> bool {
-        let title: Vec<u16> = format!("{}\0", crate::build_info::window_title())
+        let title: Vec<u16> = format!("{}\0", simple_login::build_info::window_title())
             .encode_utf16()
             .collect();
         // SAFETY: 标题是本进程自己的窗口标题，NUL 结尾，只读
