@@ -1216,9 +1216,9 @@ impl eframe::App for MyApp {
             }
         });
 
-        // 公告窗口单独一个系统窗口，每帧都得注册一次
+        // 「更新公告」还是独立系统窗口，每帧都得注册一次
         self.about.render_notes_window(ui.ctx());
-        // 启动提醒弹窗（有新公告时才有）
+        // 启动提醒弹窗（应用内模态框，有新公告时才有）
         self.notice
             .render_popup(ui.ctx(), &mut self.smp_config, &mut self.toast_manager);
     }

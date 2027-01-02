@@ -4,7 +4,6 @@
 //! 免得为了一个公告页又长出一套新的视觉。
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use eframe::egui;
 
@@ -19,15 +18,13 @@ use crate::widgets::{ToastLevel, ToastManager};
 /// 窗口能拖出主窗口放到 screen 任意位置、能改大小，viewport 要 'static，
 /// 所以里面碰不到 NoticePage，只能把要用的东西装进 Arc。
 struct PopupWindow {
-    /// 窗口被点了关闭后置 false，下一帧就不再往 egui 里注册
-    open: Arc<AtomicBool>,
-    /// 点了「我知道了」，主线程据此记已读
-    acked: Arc<AtomicBool>,
     /// 开窗时定下的公告快照，之后用户跑去公告页标已读也不会突然变空
     items: Arc<Mutex<Vec<Notice>>>,
     /// 快照里那些公告的 id，关窗时按这个记已读
     ids: Vec<String>,
     cache: Arc<Mutex<egui_commonmark::CommonMarkCache>>,
+    /// 底栏「不再提醒」勾没勾：勾了就在关闭时把「启动时弹出新公告」一起关掉
+    dont_remind: bool,
 }
 
 pub struct NoticePage {
@@ -161,103 +158,144 @@ impl NoticePage {
     fn open_popup(&mut self, items: Vec<Notice>) {
         let ids = items.iter().map(|n| n.id.clone()).collect();
         self.popup = Some(PopupWindow {
-            open: Arc::new(AtomicBool::new(true)),
-            acked: Arc::new(AtomicBool::new(false)),
             items: Arc::new(Mutex::new(items)),
             ids,
             cache: Arc::new(Mutex::new(egui_commonmark::CommonMarkCache::default())),
+            dont_remind: false,
         });
     }
 
-    /// 启动提醒窗口。放在每帧最后画，切页面也跑不掉
+    /// 启动提醒弹窗：跟主窗口画在一起的应用内模态框（不再是独立系统窗口），
+    /// 版式照约定：标题栏「公告」+ 右上角红 ✕、公告大标题 + 分隔线 + 正文、
+    /// 底栏左边「不再提醒」右边「关闭」。
     pub fn render_popup(
         &mut self,
         ctx: &egui::Context,
         config: &mut SmpConfig,
         _toast: &mut ToastManager,
     ) {
-        // 上一帧窗口里点了关闭或者「我知道了」：记已读、摘掉窗口，下一帧就不再注册
-        let finished = match self.popup.as_ref() {
-            Some(win) => win.acked.load(Ordering::Relaxed) || !win.open.load(Ordering::Relaxed),
-            None => false,
-        };
-        if finished {
-            let Some(win) = self.popup.take() else {
-                return;
-            };
-            for id in &win.ids {
-                notice::mark_read(&mut config.read_notices, id);
-            }
-            if let Err(e) = save_config(config) {
-                tracing::warn!("保存公告已读记录失败: {e}");
-            }
-            tracing::info!("公告提醒窗口已关闭，{} 条标记为已读", win.ids.len());
-            return;
-        }
-
         let Some(win) = self.popup.as_ref() else {
             return;
         };
-        let open = win.open.clone();
-        let acked = win.acked.clone();
-        let items = win.items.clone();
+        let items: Vec<Notice> = win.items.lock().map(|v| v.clone()).unwrap_or_default();
+        let ids = win.ids.clone();
         let cache = win.cache.clone();
+        let mut dont_remind = win.dont_remind;
+        let mut close = false;
 
-        // 每帧往 egui 注册一次这个 viewport，不注册窗口就没了
-        ctx.show_viewport_deferred(
-            egui::ViewportId::from_hash_of("simplelogin-notice-popup"),
-            egui::ViewportBuilder::default()
-                .with_title("公告")
-                .with_inner_size([560.0, 520.0])
-                .with_min_inner_size([360.0, 240.0])
-                .with_resizable(true),
-            move |ui, _class| {
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let snapshot: Vec<Notice> = items
-                        .lock()
-                        .map(|v| v.clone())
-                        .unwrap_or_default();
-                    if snapshot.is_empty() {
-                        ui.label("没有需要提醒的公告。");
-                    } else {
-                        // 底部按钮固定，正文自己滚，窗口拉多小都不挤
-                        let footer = 46.0;
-                        let body_h = (ui.available_height() - footer).max(120.0);
+        let p = gh::colors(ctx);
+        let frame = egui::Frame::NONE
+            .fill(p.surface_soft)
+            .stroke(egui::Stroke::new(1.0, p.hairline_strong))
+            .corner_radius(egui::CornerRadius::same(6));
+
+        egui::Modal::new(egui::Id::new("simplelogin-notice-popup"))
+            .frame(frame)
+            .backdrop_color(egui::Color32::from_black_alpha(120))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+
+                // 标题栏
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("公告").size(15.0).color(p.ink));
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let x = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new("✕").size(15.0).color(p.danger),
+                                        )
+                                        .frame(false),
+                                    );
+                                    if x.clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                ui.separator();
+
+                // 正文：大标题 + 分隔线 + Markdown，正文长了自己滚
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         egui::ScrollArea::vertical()
-                            .max_height(body_h)
+                            .max_height(300.0)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                for (idx, item) in snapshot.iter().enumerate() {
+                                if items.is_empty() {
+                                    gh::muted(ui, "没有需要提醒的公告。");
+                                    return;
+                                }
+                                for (idx, item) in items.iter().enumerate() {
                                     if idx > 0 {
-                                        ui.add_space(10.0);
+                                        ui.add_space(14.0);
                                         ui.separator();
-                                        ui.add_space(10.0);
+                                        ui.add_space(14.0);
                                     }
-                                    notice_header(ui, item);
-                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(&item.title).size(24.0).color(p.ink),
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.add_space(8.0);
                                     if let Ok(mut c) = cache.lock() {
                                         notice_body(ui, item, &mut c);
                                     }
                                 }
                             });
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            if gh::primary_button(ui, "我知道了").clicked() {
-                                acked.store(true, Ordering::Relaxed);
-                            }
-                            gh::muted(ui, "关闭后这些公告不会再弹，随时能在「公告」页里翻回去看");
-                        });
-                    }
-                });
+                    });
+                ui.separator();
 
-                // 用户点了窗口的关闭按钮：记下来，下一帧不再注册
-                if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    open.store(false, Ordering::Relaxed);
-                }
-            },
-        );
+                // 底栏
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.add(egui::RadioButton::new(&mut dont_remind, "不再提醒"))
+                                .on_hover_text(
+                                    "勾上后这次关闭会把「启动时弹出新公告」一起关掉，以后只在公告页和导航圆点里提示",
+                                );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if gh::secondary_button(ui, "关闭").clicked() {
+                                        close = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+
+        if let Some(win) = self.popup.as_mut() {
+            win.dont_remind = dont_remind;
+        }
+        if !close {
+            return;
+        }
+
+        for id in &ids {
+            notice::mark_read(&mut config.read_notices, id);
+        }
+        if dont_remind && config.notice_popup {
+            config.notice_popup = false;
+            tracing::info!("公告弹窗：勾了「不再提醒」，已关掉启动时弹新公告");
+        }
+        if let Err(e) = save_config(config) {
+            tracing::warn!("保存公告已读记录失败: {e}");
+        }
+        tracing::info!("公告提醒窗口已关闭，{} 条标记为已读", ids.len());
+        self.popup = None;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, config: &mut SmpConfig, _toast: &mut ToastManager) {
@@ -423,26 +461,6 @@ fn notice_card(
 }
 
 /// 弹窗里的标题行（没有卡片外框）
-fn notice_header(ui: &mut egui::Ui, item: &Notice) {
-    let p = gh::colors(ui.ctx());
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(item.level.label())
-                .size(10.0)
-                .monospace()
-                .color(level_color(item.level, &p)),
-        );
-        ui.label(egui::RichText::new(&item.title).size(13.5).color(p.ink));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                egui::RichText::new(time_text(item.time))
-                    .size(10.0)
-                    .color(p.ink_muted),
-            );
-        });
-    });
-}
-
 /// 正文 + 链接，页面和弹窗共用
 fn notice_body(ui: &mut egui::Ui, item: &Notice, cache: &mut egui_commonmark::CommonMarkCache) {
     if !item.body.trim().is_empty() {
