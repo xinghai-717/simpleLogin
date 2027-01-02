@@ -144,7 +144,7 @@ impl TrayMenu {
     }
 
     /// 收尾：让菜单窗口马上消失，并且这一帧起不再注册 viewport（那边会被 eframe 回收）
-    fn close(&mut self, ctx: &egui::Context) {
+    pub fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
         if let Ok(mut shared) = self.shared.lock() {
             shared.open = false;

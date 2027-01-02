@@ -919,12 +919,12 @@ impl eframe::App for MyApp {
         for cmd in tray_cmds {
             match cmd {
                 crate::tray::TrayCmd::Quit => {
-                    self.tray_menu.close();
+                    self.tray_menu.close(ctx);
                     self.quit_from_tray(ctx);
                 }
                 crate::tray::TrayCmd::Show | crate::tray::TrayCmd::IconClick => {
                     // 菜单还开着的时候点了图标就直接收起来，别两个浮层叠着
-                    self.tray_menu.close();
+                    self.tray_menu.close(ctx);
                     self.show_main_window(ctx);
                 }
                 // 右键：在鼠标位置弹自绘菜单。锚点要换算成 points
