@@ -45,6 +45,8 @@ pub struct MyApp {
     start_minimized: bool,
     /// 窗口还停在屏幕外的停放位置（首帧被 eframe 强制显示时用的）
     parked_offscreen: bool,
+    /// 主窗口是为了弹托盘菜单才收起来的：菜单一收起就自动叫回来
+    menu_hid_root: bool,
     /// 缩进托盘前窗口的位置，叫回来时按它摆回去
     hidden_pos: Option<egui::Pos2>,
     /// 上一帧是不是最小化状态，用来抓「刚点最小化」这一下
@@ -274,6 +276,7 @@ impl MyApp {
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
+            menu_hid_root: false,
             hidden_pos: None,
             last_minimized: false,
             splash: if start_minimized {
@@ -993,6 +996,19 @@ impl eframe::App for MyApp {
                     let ppp = ctx.pixels_per_point();
                     let anchor = egui::pos2(x / ppp, y / ppp);
                     self.tray_menu.open_at(anchor);
+                    // 菜单弹出时先把主窗口收起来。
+                    //
+                    // 菜单窗是同一个进程里的第二个 GL 窗口，它第一次呈现的那一帧，
+                    // 主窗口偶尔会出现"有边框、没内容"的空窗闪一下（系统层看一直是
+                    // 可见的、位置也没变，所以窗口探针抓不到）。让主窗口在菜单开着
+                    // 期间离场，这一下就彻底看不见了；菜单收起后再原样叫回来
+                    if self.is_window_visible {
+                        self.is_window_visible = false;
+                        self.menu_hid_root = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                        self.park_root_offscreen(ctx);
+                        crate::winwatch::hide_main();
+                    }
                     ctx.request_repaint();
                 }
             }
@@ -1035,6 +1051,12 @@ impl eframe::App for MyApp {
             }
             // 鼠标悬停要跟手，别等那 100ms 的常规重绘
             ctx.request_repaint_after(Duration::from_millis(16));
+        } else if self.menu_hid_root {
+            // 菜单收起来了：把刚才为了避开空窗闪而收走的主窗口原样叫回来
+            self.menu_hid_root = false;
+            if !self.is_window_visible && !self.is_quitting {
+                self.show_main_window(ctx);
+            }
         }
 
         // 保证 100ms 左右有一帧重绘，让界面保持流畅
