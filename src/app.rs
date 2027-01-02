@@ -45,6 +45,8 @@ pub struct MyApp {
     start_minimized: bool,
     /// 窗口还停在屏幕外的停放位置（首帧被 eframe 强制显示时用的）
     parked_offscreen: bool,
+    /// 缩进托盘前窗口的位置，叫回来时按它摆回去
+    hidden_pos: Option<egui::Pos2>,
     /// 上一帧是不是最小化状态，用来抓「刚点最小化」这一下
     last_minimized: bool,
     /// 启动动画（开机自启直接进托盘时不放）
@@ -175,6 +177,10 @@ fn park_window_offscreen_now() {
 fn park_window_offscreen_now() {}
 
 /// 窗口摆到工作区中间偏上（屏幕外停放后归位用）
+/// 缩进托盘时主窗口的停放位置（屏幕外，被系统顶出来也看不见）
+const PARK_X: f32 = -16000.0;
+const PARK_Y: f32 = -16000.0;
+
 fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     let monitor = ctx.input(|i| i.viewport().monitor_size)?;
     let size = ctx
@@ -268,6 +274,7 @@ impl MyApp {
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
+            hidden_pos: None,
             last_minimized: false,
             splash: if start_minimized {
                 None
@@ -474,9 +481,28 @@ impl MyApp {
         }
     }
 
+    /// 藏进托盘时把窗口一起挪到屏幕外。
+    ///
+    /// 光 Visible(false) 不够：Windows 上偶尔会在弹托盘菜单的那一刻把主窗口
+    /// 顶出来一帧（egui 侧都看不到这个变化），停在屏幕外就算被顶出来也看不见。
+    fn park_root_offscreen(&mut self, ctx: &egui::Context) {
+        if let Some(rect) = ctx.input(|i| i.viewport().outer_rect)
+            && rect.min.x > -8000.0
+        {
+            self.hidden_pos = Some(rect.min);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            PARK_X, PARK_Y,
+        )));
+    }
+
     /// 把主窗口叫出来（托盘左键、菜单「打开主界面」都走这里）
     fn show_main_window(&mut self, ctx: &egui::Context) {
         self.is_window_visible = true;
+        // 先摆回原来的位置再显示，否则会先在屏幕外亮一帧
+        if let Some(pos) = self.hidden_pos.take().or_else(|| centered_window_pos(ctx)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -603,6 +629,13 @@ impl eframe::App for MyApp {
             }
         } else if ctx.cumulative_pass_nr() == 1 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            // 上次是缩在托盘里退出的，存下来的位置在屏幕外，拉回屏幕中间
+            if let Some(rect) = ctx.input(|i| i.viewport().outer_rect)
+                && rect.min.x < -8000.0
+                && let Some(pos) = centered_window_pos(ctx)
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+            }
             // 老版本默认窗口是 545x355，这个尺寸会写进 app.ron，之后每次启动都按它恢复，
             // 改了默认值也盖不掉。首帧发现窗口比可用下限还小，就拉到默认大小。
             if let Some(rect) = ctx.input(|i| i.viewport().inner_rect) {
@@ -850,6 +883,7 @@ impl eframe::App for MyApp {
                 {
                     self.is_window_visible = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    self.park_root_offscreen(ctx);
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -884,6 +918,7 @@ impl eframe::App for MyApp {
                 {
                     // 隐藏主窗口（实现“最小化到托盘”）
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    self.park_root_offscreen(ctx);
                 }
 
                 // 记录窗口状态为隐藏（供托盘逻辑使用）
