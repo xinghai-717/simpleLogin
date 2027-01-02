@@ -114,6 +114,43 @@ impl AccentChoice {
     }
 }
 
+/// 自检用（#31）：把系统主题探测完整跑一遍并返回给用户看的文字。
+/// 真机验收只要 `simple_login --theme-probe` 一条命令，输出贴到 issue 里就够判断
+/// 到底是「没探测到」还是「探测错了」。
+pub fn theme_probe_report() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        // trace() 是靠这个环境变量开日志的；edition 2024 里改环境变量是 unsafe
+        unsafe { std::env::set_var("SIMPLELOGIN_THEME_DEBUG", "1") };
+        let theme = query_linux_theme();
+        let mut out = String::new();
+        out.push_str(&format!("平台：linux\n"));
+        out.push_str(&format!(
+            "探测结果：{}\n",
+            match theme {
+                Some(egui::Theme::Dark) => "Dark（深色）",
+                Some(egui::Theme::Light) => "Light（浅色）",
+                None => "探测不到，界面上会回落到 winit 上报的值",
+            }
+        ));
+        out.push_str("上面 [theme] 开头的行是每一步的中间结果（portal / color-scheme / theme-name / prefer-dark / kde / 灰阶），\n");
+        out.push_str("其中 xxx=None 表示这一步没问到，xxx=Some(Light) 之类表示这一步给出的判断。\n");
+        if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none()
+        {
+            out.push_str("提示：没有 DISPLAY/WAYLAND_DISPLAY，可能在纯 SSH 里跑的，\n");
+            out.push_str("portal 那一步需要会话总线，建议在桌面终端里跑。\n");
+        }
+        out
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        format!(
+            "平台：{}\n该平台不做自探测，直接用系统（窗口层）上报的主题值。\n",
+            std::env::consts::OS
+        )
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 fn system_theme_fallback() -> Option<egui::Theme> {
     None

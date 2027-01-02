@@ -106,6 +106,12 @@ fn main() {
         return;
     }
 
+    // 系统主题自检（#31）：真机上一跑就知道主题识别到哪一步、判成什么
+    if std::env::args().any(|a| a == "--theme-probe") {
+        print!("{}", theme::theme_probe_report());
+        return;
+    }
+
     // debug 构建的更新系统自检：不出界面跑一遍「检查 → 下载 → 校验」并打印速度。
     // 放在单实例判断之前，否则开发机上已经开着程序时自检会直接退出什么也不做
     #[cfg(debug_assertions)]
