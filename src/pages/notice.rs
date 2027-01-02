@@ -260,14 +260,10 @@ impl NoticePage {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            let remind = ui
-                                .add(egui::RadioButton::new(dont_remind, "不再提醒"))
+                            ui.checkbox(&mut dont_remind, "不再提醒")
                                 .on_hover_text(
                                     "勾上后这次关闭会把「启动时弹出新公告」一起关掉，以后只在公告页和导航圆点里提示",
                                 );
-                            if remind.clicked() {
-                                dont_remind = !dont_remind;
-                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
