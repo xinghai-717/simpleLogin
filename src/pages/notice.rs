@@ -25,8 +25,10 @@ struct PopupWindow {
     cache: Arc<Mutex<egui_commonmark::CommonMarkCache>>,
     /// 底栏「不再提醒」勾没勾：勾了就在关闭时把「启动时弹出新公告」一起关掉
     dont_remind: bool,
-    /// 弹窗打开的时刻：弹窗提醒开着的时候要强制读满 MIN_READ_SECS 秒才能关
+    /// 弹窗打开的时刻：强制阅读的弹窗要读满 MIN_READ_SECS 秒才能关
     opened_at: std::time::Instant,
+    /// 这次弹窗是不是强制阅读（收到的必须弹窗的重要公告）
+    force_read: bool,
 }
 
 pub struct NoticePage {
@@ -126,7 +128,13 @@ impl NoticePage {
         }
     }
 
-    /// 本次启动的第一次提醒：有未读就弹窗，用户关了弹窗开关就退化成右下角提示
+    /// 本次启动的第一次提醒。
+    ///
+    /// 两类公告分开对待：
+    /// - 标了要弹窗的（`popup = true`）是重要公告：不看「启动时弹出普通公告」开关，
+    ///   一律强制弹出，并且强制读满 10 秒；
+    /// - 普通公告：跟着开关走，开关开着就弹、不强制阅读（随时能关），关掉就只留
+    ///   右下角提示和导航圆点。
     fn notify_once(&mut self, config: &mut SmpConfig, toast: &mut ToastManager) {
         if self.notified {
             return;
@@ -136,22 +144,24 @@ impl NoticePage {
         let Some(board) = &self.board else {
             return;
         };
-        let unread: Vec<&Notice> = board.unread(&config.read_notices).collect();
+        let unread: Vec<Notice> = board.unread(&config.read_notices).cloned().collect();
         if unread.is_empty() {
             return;
         }
         let count = unread.len();
 
-        if config.notice_popup && unread.iter().any(|n| n.popup) {
-            let items: Vec<Notice> = unread
-                .iter()
-                .filter(|n| n.popup)
-                .map(|n| (*n).clone())
-                .collect();
-            tracing::info!("本次启动有新公告 {} 条，已弹出提示", items.len());
-            self.open_popup(items);
+        let forced: Vec<Notice> = unread.iter().filter(|n| n.popup).cloned().collect();
+        if !forced.is_empty() {
+            tracing::info!(
+                "有 {} 条必须弹窗的公告，强制弹出（不受「启动时弹出普通公告」开关影响）",
+                forced.len()
+            );
+            self.open_popup(forced, true);
+        } else if config.notice_popup {
+            tracing::info!("本次启动有 {count} 条普通公告，按开关弹出提示");
+            self.open_popup(unread, false);
         } else {
-            tracing::info!("有 {count} 条未读公告（弹窗已在设置里关掉）");
+            tracing::info!("有 {count} 条未读普通公告（启动弹窗已在设置里关掉）");
             toast.push(
                 ToastLevel::Info,
                 format!("有 {count} 条新公告，点左侧「公告」查看"),
@@ -160,7 +170,8 @@ impl NoticePage {
     }
 
     /// 开一个独立提醒窗口（和「更新公告」窗口同一套：能拖出去、能改大小）
-    fn open_popup(&mut self, items: Vec<Notice>) {
+    /// `force_read`：重要公告的那种强制阅读，倒计时读完才允许关
+    fn open_popup(&mut self, items: Vec<Notice>, force_read: bool) {
         let ids = items.iter().map(|n| n.id.clone()).collect();
         self.popup = Some(PopupWindow {
             items: Arc::new(Mutex::new(items)),
@@ -168,6 +179,7 @@ impl NoticePage {
             cache: Arc::new(Mutex::new(egui_commonmark::CommonMarkCache::default())),
             dont_remind: false,
             opened_at: std::time::Instant::now(),
+            force_read,
         });
     }
 
@@ -188,10 +200,10 @@ impl NoticePage {
         let cache = win.cache.clone();
         let mut dont_remind = win.dont_remind;
         let mut close = false;
-        // 云端弹窗提醒开着的时候，公告要强制读满 10 秒：先看完再决定关不关，
-        // 不然弹窗一闪而过等于没提醒
+        // 只有「必须弹窗」的重要公告才强制读满 10 秒；普通公告随时能关
+        let force_read = win.force_read;
         let remaining = MIN_READ_SECS - win.opened_at.elapsed().as_secs_f32();
-        let can_close = remaining <= 0.0;
+        let can_close = !force_read || remaining <= 0.0;
         if !can_close {
             // 倒计时要一帧帧跳，不然数字卡住不动
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -275,10 +287,15 @@ impl NoticePage {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut dont_remind, "不再提醒")
-                                .on_hover_text(
-                                    "勾上后这次关闭会把「启动时弹出新公告」一起关掉，以后只在公告页和导航圆点里提示",
-                                );
+                            if force_read {
+                                // 重要公告强制弹出，这里没有「不再提醒」可勾
+                                gh::muted(ui, "这类重要公告每次都会弹出并强制阅读 10 秒");
+                            } else {
+                                ui.checkbox(&mut dont_remind, "不再提醒")
+                                    .on_hover_text(
+                                        "勾上后这次关闭会把「启动时弹出普通公告」一起关掉，普通公告以后只在公告页和导航圆点里提示；重要公告不受影响",
+                                    );
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -376,8 +393,10 @@ impl NoticePage {
         // 弹窗开关放在页面上，省得为一个开关去挤设置页
         let mut popup = config.notice_popup;
         if ui
-            .checkbox(&mut popup, "启动时弹出新公告")
-            .on_hover_text("关掉后只保留导航上的未读圆点和这里的红点，不再弹窗")
+            .checkbox(&mut popup, "启动时弹出普通公告")
+            .on_hover_text(
+                "只管普通公告：关掉后普通公告只留导航圆点和这里的列表；标了要弹窗的重要公告照旧强制弹出",
+            )
             .changed()
         {
             config.notice_popup = popup;
