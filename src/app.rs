@@ -955,7 +955,7 @@ impl eframe::App for MyApp {
         // 有时会把主窗口顶出来闪一下（截图里那个带标题栏的大空窗就是它），
         // 这里每帧按回去，真发生了也留条日志方便定位
         if self.tray_menu.is_open() && !self.is_window_visible {
-            let shown = ctx.input(|i| i.viewport().visible).unwrap_or(false);
+            let shown = ctx.input(|i| i.viewport().visible()).unwrap_or(false);
             if shown {
                 tracing::warn!("托盘菜单打开时主窗口被顶了出来，重新隐藏");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
