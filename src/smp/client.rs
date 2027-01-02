@@ -543,6 +543,8 @@ pub enum LoginResult {
         /// 本次登录用的认证参数（module / exponent / nasIp / port / vid），
         /// 落盘后供下次探针失灵时复用
         auth_cache: HashMap<String, String>,
+        /// 成功页里的「当前账号在线数」（#37：多设备同账号会互相顶下线，界面要能提醒）
+        online_count: Option<u32>,
     },
     /// 登录被拒绝
     Failed {
@@ -724,7 +726,11 @@ pub struct LoginPrepared {
     module: String,
     exponent: String,
     mac: String,
+    /// 本次提交要用的用户 IP（换过 IP 时已经替换成本机当前 IP）
     user_ip: String,
+    /// 登录页/拦截地址上原本写的 userIp（可能是别的设备或上一次会话留下的旧 IP），
+    /// 门户死活不认本机 IP 时最后一档回退用（#37/#41）
+    user_ip_page: String,
     /// 页面/拦截地址给出的 encryptIp 密串，明文试不通时回退用
     encrypt_ip_page: String,
     /// 门户是否要求验证码
@@ -869,11 +875,26 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
             );
         }
     }
-    let user_ip = fields
+    let user_ip_page = fields
         .get("userIp")
         .cloned()
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| local_ip_to(&portal_host));
+        .unwrap_or_default();
+    // #37/#41：登录页里写的是「网关当时按那一台设备/上一次会话算出来的 IP」，
+    // 拿它去认证等于替别的设备上线——门户要么回「访问出错」，要么把会话绑到错的 IP 上，
+    // 表现为本机实际没网。所以只要跟本机当前 IP 不一致，就一律改用本机自己的 IP。
+    let local_now = local_ip_to(&portal_host);
+    let user_ip = if !user_ip_page.is_empty() && !local_now.is_empty() && user_ip_page != local_now
+    {
+        tracing::warn!(
+            "登录页 userIp={user_ip_page} 与本机 IP={local_now} 不一致：本次认证改用本机 IP（#37/#41）"
+        );
+        local_now
+    } else if !user_ip_page.is_empty() {
+        user_ip_page.clone()
+    } else {
+        local_now
+    };
     // 4) 页面拿不到的静态参数，退回上次登录成功时缓存的值。
     //    网关吞掉探针正文、门户只回框架页时，这些值是唯一还能用的线索。
     let cached = params.auth_cache.clone().unwrap_or_default();
@@ -984,7 +1005,12 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
     fill_if_empty(&mut body, "mac", &mac);
     fill_if_empty(&mut body, "port", &port);
     fill_if_empty(&mut body, "vid", &vid);
-    fill_if_empty(&mut body, "userIp", &user_ip);
+    // 这里要覆盖而不是补空：页面的值可能就是那个错的 IP（见上面 user_ip 的判定）
+    if body.get("userIp").map(|v| v.is_empty()).unwrap_or(true) {
+        body.insert("userIp".to_string(), user_ip.clone());
+    } else if body.get("userIp").cloned().unwrap_or_default() != user_ip && !user_ip.is_empty() {
+        body.insert("userIp".to_string(), user_ip.clone());
+    }
     fill_if_empty(&mut body, "nasIp", &nas_ip);
     fill_if_empty(&mut body, "exponent", &exponent);
     fill_if_empty(&mut body, "module", &module);
@@ -1058,11 +1084,23 @@ pub fn prepare_login(client: &Client, params: &LoginParams) -> Result<LoginPrepa
         exponent,
         mac,
         user_ip,
+        user_ip_page,
         encrypt_ip_page,
         needs_captcha,
         captcha_image,
         captcha_url,
     })
+}
+
+/// 从成功页文字里抠出「当前账号在线数：N」（抠不到返回 None）
+fn online_count_of(visible: &str) -> Option<u32> {
+    static COUNT_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:当前账号)?在线数[：: ]*\s*(\d+)").unwrap()
+    });
+    COUNT_RE
+        .captures(visible)
+        .and_then(|c| c.get(1))
+        .and_then(|m| m.as_str().parse::<u32>().ok())
 }
 
 /// 失败页常常被压成一大段文字，只挑出关键那一句，避免提示框糊一大坨
@@ -1261,13 +1299,42 @@ fn submit_login_with_encrypt_ip(
     validcode: Option<&str>,
     encrypt_ip: Option<&str>,
 ) -> LoginResult {
+    submit_login_with_overrides(
+        client,
+        prepared,
+        password,
+        secret_format,
+        validcode,
+        encrypt_ip,
+        None,
+    )
+}
+
+/// 同上，但可以同时临时换掉 `userIp` / `encryptIp`（门户不认本机 IP 时的回退路径）
+fn submit_login_with_overrides(
+    client: &Client,
+    prepared: &LoginPrepared,
+    password: &str,
+    secret_format: SecretFormat,
+    validcode: Option<&str>,
+    encrypt_ip: Option<&str>,
+    user_ip: Option<&str>,
+) -> LoginResult {
     let mut body = prepared.body.clone();
+    if let Some(ip) = user_ip {
+        body.insert("userIp".to_string(), ip.to_string());
+    }
     if let Some(ip) = encrypt_ip {
         body.insert("encryptIp".to_string(), ip.to_string());
     }
 
-    // 加密密码
-    let secret = build_secret(password, secret_format, &prepared.mac, &prepared.user_ip);
+    // 加密密码：用这次真正提交的 userIp（被覆盖时不能还拿默认那份算）
+    let effective_ip = body
+        .get("userIp")
+        .cloned()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| prepared.user_ip.clone());
+    let secret = build_secret(password, secret_format, &prepared.mac, &effective_ip);
     let cipher = rsa_encrypt(&secret, &prepared.exponent, &prepared.module);
     tracing::info!(
         "密码明文长度={} 格式={secret_format:?} 密文长度={} 密文前缀={}",
@@ -1373,17 +1440,86 @@ fn submit_login_with_encrypt_ip(
 
     if online || (ok && !has_bad) {
         let online_fields = parse_hidden_fields(&resp_text);
+        // 成功页会写「当前账号在线数：2」（#37）：同一账号在别的设备上也认证着，
+        // 两边会互相顶下线，界面得提示一句，不然用户只会看到"莫名其妙掉线"
+        let online_count = online_count_of(&visible);
         LoginResult::Success {
             online_fields,
             visible,
             title,
             portal_origin: prepared.portal_origin.clone(),
             auth_cache: prepared.auth_cache(),
+            online_count,
         }
     } else {
         let reason = failure_reason(&title, &visible);
         LoginResult::Failed { title, visible: reason }
     }
+}
+
+/// 带 IP 回退的提交（#37/#41）：先按本机当前 IP 明文提交；门户回「访问出错」这类
+/// 参数被拒时，依次换成「页面给的 encryptIp 密串」→「页面上的 userIp」，共三档。
+///
+/// 学校里同一账号可能在别的设备上也认证过，门户页面里带的 userIp 就不是这台机器的，
+/// 用它认证等于替别的机器上线：本机实际没网、状态也判成无认证。先把本机 IP 摆在第一档，
+/// 老门户只认页面上那份密串时再逐档退回去。
+pub fn submit_login_with_fallbacks(
+    client: &Client,
+    prepared: &LoginPrepared,
+    password: &str,
+    secret_format: SecretFormat,
+    validcode: Option<&str>,
+) -> LoginResult {
+    // 第 1 档：本机当前 IP 明文
+    let mut last = submit_login(client, prepared, password, secret_format, validcode);
+    let mut visible = match &last {
+        LoginResult::Failed { visible, .. } => visible.clone(),
+        _ => return last,
+    };
+    if !portal_rejected_params(&visible) {
+        return last;
+    }
+
+    // 第 2 档：页面/拦截地址给的 encryptIp 密串（老门户可能只认这一份）
+    let has_cipher = !prepared.encrypt_ip_page.is_empty()
+        && prepared.encrypt_ip_page != prepared.user_ip;
+    if !has_cipher {
+        return last;
+    }
+    tracing::warn!("明文 encryptIp 被门户拒绝（{visible}），改用页面密串重试一次");
+    last = submit_login_with_encrypt_ip(
+        client,
+        prepared,
+        password,
+        secret_format,
+        validcode,
+        Some(&prepared.encrypt_ip_page),
+    );
+    visible = match &last {
+        LoginResult::Failed { visible, .. } => visible.clone(),
+        _ => return last,
+    };
+    if !portal_rejected_params(&visible) {
+        return last;
+    }
+
+    // 第 3 档：登录页上原本的 userIp（可能是别的设备留下的旧 IP，最后再试一次）
+    if prepared.user_ip_page.is_empty() || prepared.user_ip_page == prepared.user_ip {
+        return last;
+    }
+    tracing::warn!(
+        "页面密串也被拒绝（{visible}），改用登录页的 userIp={} 再试一次",
+        prepared.user_ip_page
+    );
+    submit_login_with_overrides(
+        client,
+        prepared,
+        password,
+        secret_format,
+        validcode,
+        Some(&prepared.user_ip_page),
+        Some(&prepared.user_ip_page),
+    )
 }
 
 /// 一步到位的登录（自动重连用）：门户要验证码时直接返回 `CaptchaRequired`，
@@ -1404,28 +1540,9 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         tracing::info!("已启用「绕过验证码」，本次登录不带 validcode 直接提交");
     }
 
-    let first = submit_login(client, &prepared, &params.password, params.secret_format, None);
-
-    // 明文 encryptIp 是实测能过的，但别的网段/别的门户版本未必认。
-    // 撞到门户异常页就换成页面给的密串再试一次，省得整体登录直接失败。
-    if let LoginResult::Failed { visible, .. } = &first {
-        let rejected = portal_rejected_params(visible);
-        let has_fallback = !prepared.encrypt_ip_page.is_empty()
-            && prepared.encrypt_ip_page != prepared.user_ip;
-        if rejected && has_fallback {
-            tracing::warn!("明文 encryptIp 被门户拒绝（{visible}），改用页面密串重试一次");
-            return submit_login_with_encrypt_ip(
-                client,
-                &prepared,
-                &params.password,
-                params.secret_format,
-                None,
-                Some(&prepared.encrypt_ip_page),
-            );
-        }
-    }
-
-    first
+    // 明文 encryptIp 是实测能过的，但别的网段/别的门户版本未必认，
+    // 所以统一走「本机 IP 明文 → 页面密串 → 页面 userIp」这条回退链
+    submit_login_with_fallbacks(client, &prepared, &params.password, params.secret_format, None)
 }
 
 /// 门户把参数当成不合法时的典型回复，用来决定要不要回退 encryptIp

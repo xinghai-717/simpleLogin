@@ -1,7 +1,7 @@
 use eframe::egui;
 use reqwest::blocking::Client;
 use simple_login::smp::{AuthStatus, do_status, do_logout, LoginResult, LogoutResult, LoginParams, SmpConfig, get_intercept_url, DEFAULT_PORTAL,
-    prepare_login, submit_login, fetch_captcha, LoginPrepared};
+    prepare_login, submit_login_with_fallbacks, fetch_captcha, LoginPrepared};
 use tracing::{info, error, warn};
 use crate::widgets::{ToastLevel, ToastManager};
 use crate::smp::save_config;
@@ -254,7 +254,8 @@ impl HomePage {
                                 Ok(prepared) if prepared.needs_captcha && !bypass_captcha => {
                                     NetOpResult::NeedCaptcha(Box::new(prepared))
                                 }
-                                Ok(prepared) => NetOpResult::Login(submit_login(
+                                // 走带 IP 回退的提交：本机 IP 明文 → 页面密串 → 页面 userIp（#37/#41）
+                                Ok(prepared) => NetOpResult::Login(submit_login_with_fallbacks(
                                     &client_clone,
                                     &prepared,
                                     &params.password,
@@ -328,7 +329,7 @@ impl HomePage {
                                     toast_manager.push(ToastLevel::Warning, "您已上线");
                                     self.status = Some(AuthStatus::Online);
                                 }
-                                LoginResult::Success { online_fields, portal_origin, auth_cache, .. } => {
+                                LoginResult::Success { online_fields, portal_origin, auth_cache, online_count, .. } => {
                                     smp_config.online_fields = Some(online_fields);
                                     smp_config.portal_origin = Some(portal_origin);
                                     smp_config.auth_cache = Some(auth_cache);
@@ -338,6 +339,16 @@ impl HomePage {
                                         toast_manager.push(ToastLevel::Success, "登录成功");
                                     }
                                     self.status = Some(AuthStatus::Online); // 👈 实时更新界面状态
+                                    // #37：同账号还有别的设备在线时会互相顶下线，先把话说清楚
+                                    if let Some(count) = online_count.filter(|c| *c > 1) {
+                                        toast_manager.push(
+                                            ToastLevel::Warning,
+                                            format!(
+                                                "该账号当前有 {count} 台设备在线，本机与其他设备可能互相顶下线；\
+                                                 若非本机设备请先在门户「自助平台」把它们下线"
+                                            ),
+                                        );
+                                    }
                                 }
                                 LoginResult::Failed { visible, title } => {
                                     let reason = if !visible.is_empty() { visible } else { title };
@@ -558,7 +569,13 @@ impl HomePage {
                 let (tx, rx) = channel();
                 self.result_rx = Some(rx);
                 std::thread::spawn(move || {
-                    let r = submit_login(&client_clone, &session, &pwd, fmt, Some(code.as_str()));
+                    let r = submit_login_with_fallbacks(
+                        &client_clone,
+                        &session,
+                        &pwd,
+                        fmt,
+                        Some(code.as_str()),
+                    );
                     let _ = tx.send(NetOpResult::Login(r));
                 });
             }
