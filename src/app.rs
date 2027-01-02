@@ -906,7 +906,7 @@ impl eframe::App for MyApp {
         // 托盘事件由 tray::spawn_event_pump 的后台线程阻塞收（窗口藏起来时 eframe
         // 只跑 logic 不画帧，原来的每帧 try_recv 等不到下一帧），收到后丢进通道并
         // request_repaint 叫醒这里。托盘对象本身非 Send，只能在这一帧里碰。
-        let tray_cmds: Vec<crate::tray::TrayCmd> = match &self.tray_rx {
+        let mut tray_cmds: Vec<crate::tray::TrayCmd> = match &self.tray_rx {
             Some(rx) => {
                 let mut cmds = Vec::new();
                 while let Ok(cmd) = rx.try_recv() {
