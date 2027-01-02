@@ -214,7 +214,7 @@ impl TrayMenu {
                 shared.model = *model;
                 (shared.open, shared.action.take(), shared.painted)
             }
-            Err(_) => (false, None, false),
+            Err(_) => (false, None, 0),
         };
 
         if let Some(action) = action {

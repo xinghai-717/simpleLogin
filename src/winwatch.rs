@@ -246,7 +246,7 @@ mod imp {
 
     /// 可见窗口比 1200 还宽（托盘菜单 271、主窗口 856，都不该这么大）
     fn is_oversized(hwnd: *mut c_void) -> bool {
-        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        let mut rect: Rect = unsafe { std::mem::zeroed() };
         // SAFETY: hwnd 有效，rect 是本栈变量
         if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
             return false;
