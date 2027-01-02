@@ -45,6 +45,7 @@ mod imp {
         fn GetWindowTextW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
         fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn IsIconic(hwnd: *mut c_void) -> i32;
         fn EnumWindows(
             cb: Option<unsafe extern "system" fn(*mut c_void, isize) -> i32>,
             lparam: isize,
@@ -54,6 +55,8 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcessId() -> u32;
+        fn GetConsoleWindow() -> *mut c_void;
+        fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
     }
 
     const SW_HIDE: i32 = 0;
@@ -123,9 +126,34 @@ mod imp {
         }
     }
 
+    /// 藏掉这个进程自己独占的控制台窗口。
+    ///
+    /// 调试版是 console 子系统，双击启动会带出一个控制台窗（Win11 上还是半透明的），
+    /// 它就在主窗口后面同一片区域：主窗口一藏起来/被顶掉，露出来的就是它
+    /// —— 一个"只有边框和标题栏的大空窗"。
+    /// 从 cmd / PowerShell 里启动时控制台是共用的，那种情况不去动它。
+    pub fn hide_own_console() {
+        // SAFETY: 无参数，返回本进程的控制台窗口句柄（没有就是空）
+        let hwnd = unsafe { GetConsoleWindow() };
+        if hwnd.is_null() {
+            return;
+        }
+        let mut pids = [0u32; 8];
+        // SAFETY: 缓冲区是本栈上的 8 个 u32
+        let count = unsafe { GetConsoleProcessList(pids.as_mut_ptr(), 8) };
+        if count > 1 {
+            return;
+        }
+        // SAFETY: hwnd 是本进程独占的控制台窗口
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+    }
+
     static TRACE_STARTED: AtomicBool = AtomicBool::new(false);
     static TRACE_LAST: Mutex<String> = Mutex::new(String::new());
-    static TRACE_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static TRACE_ONSCREEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static TRACE_OFFSCREEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
     /// 起窗口探针（只起一次）。12ms 采样，只在"可见窗口集合 / 前台窗口"变了时写日志。
     pub fn start_trace() {
@@ -155,25 +183,39 @@ mod imp {
         });
     }
 
-    /// 本进程可见顶层窗口 + 前台窗口，拼成一句好比对的话
+    /// 本进程所有顶层窗口（可见的 / 藏着的最小化的）+ 前台窗口，拼成一句好比对的话。
+    ///
+    /// 带句柄号是关键：同名同尺寸的窗口被销毁重建时，纯文本比对看不出来。
     fn signature() -> String {
-        if let Ok(mut buf) = TRACE_LINES.lock() {
+        if let Ok(mut buf) = TRACE_ONSCREEN.lock() {
+            buf.clear();
+        }
+        if let Ok(mut buf) = TRACE_OFFSCREEN.lock() {
             buf.clear();
         }
         // SAFETY: 回调只往 static 里塞字符串，lparam 没用
         unsafe {
             let _ = EnumWindows(Some(collect), 0);
         }
-        let mut parts = TRACE_LINES
+        let mut on = TRACE_ONSCREEN
             .lock()
             .map(|buf| buf.clone())
             .unwrap_or_default();
-        parts.sort();
+        on.sort();
+        let mut off = TRACE_OFFSCREEN
+            .lock()
+            .map(|buf| buf.clone())
+            .unwrap_or_default();
+        off.sort();
         let fg = foreground_desc().unwrap_or_else(|| "无".to_owned());
-        format!("前台={fg} | 可见窗口: {}", parts.join("；"))
+        format!(
+            "前台={fg} | 在屏: {} | 不在屏: {}",
+            on.join("；"),
+            off.join("；")
+        )
     }
 
-    /// 枚举回调：只收本进程的可见窗口
+    /// 枚举回调：收本进程所有顶层窗口，可见的进 on，藏着/最小化的进 off
     unsafe extern "system" fn collect(hwnd: *mut c_void, _lparam: isize) -> i32 {
         let mut pid: u32 = 0;
         // SAFETY: hwnd 由系统给，pid 是本栈变量
@@ -183,17 +225,21 @@ mod imp {
             return 1;
         }
         // SAFETY: hwnd 有效
-        if unsafe { IsWindowVisible(hwnd) } == 0 {
-            return 1;
-        }
-        let line = describe(hwnd);
-        if let Ok(mut buf) = TRACE_LINES.lock() {
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        // SAFETY: 同上
+        let iconic = unsafe { IsIconic(hwnd) } != 0;
+        let line = describe(hwnd, iconic);
+        if visible {
+            if let Ok(mut buf) = TRACE_ONSCREEN.lock() {
+                buf.push(line);
+            }
+        } else if let Ok(mut buf) = TRACE_OFFSCREEN.lock() {
             buf.push(line);
         }
         1
     }
 
-    fn describe(hwnd: *mut c_void) -> String {
+    fn describe(hwnd: *mut c_void, iconic: bool) -> String {
         let mut title = [0u16; 256];
         // SAFETY: 缓冲区 256 个 u16，长度对得上
         let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), 256) };
@@ -222,7 +268,11 @@ mod imp {
                 rect.top,
             )
         };
-        format!("{class}\"{title}\" {w}x{h}@({x},{y})")
+        let flag = if iconic { "[最小化]" } else { "" };
+        format!(
+            "{:x}#{class}\"{title}\"{flag} {w}x{h}@({x},{y})",
+            hwnd as usize
+        )
     }
 
     fn foreground_desc() -> Option<String> {
@@ -239,12 +289,14 @@ mod imp {
         } else {
             "别的进程"
         };
-        Some(format!("{owner} {}", describe(hwnd)))
+        // SAFETY: hwnd 是前台窗口句柄
+        let iconic = unsafe { IsIconic(hwnd) } != 0;
+        Some(format!("{owner} {}", describe(hwnd, iconic)))
     }
 }
 
 #[cfg(windows)]
-pub use imp::{hide_main, show_main, start_trace};
+pub use imp::{hide_main, hide_own_console, show_main, start_trace};
 
 #[cfg(not(windows))]
 mod stub {
@@ -256,7 +308,9 @@ mod stub {
     pub fn show_main() {}
 
     pub fn start_trace() {}
+
+    pub fn hide_own_console() {}
 }
 
 #[cfg(not(windows))]
-pub use stub::{hide_main, show_main, start_trace};
+pub use stub::{hide_main, hide_own_console, show_main, start_trace};

@@ -114,6 +114,11 @@ fn main() {
         std::process::exit(updater::run_update_selftest(install));
     }
 
+    // 调试版的 console 子系统会带出一个控制台窗口，Win11 上它还是半透明的，
+    // 位置正好压在主窗口后面：主窗口一藏起来 / 被顶掉，露出来的就是它
+    // —— 那个"只有边框和标题栏的大空窗"。自己独占的控制台直接藏掉
+    winwatch::hide_own_console();
+
     // 单实例：已经有进程在跑，就通知它把窗口提到前面，本进程直接退出
     let single_instance = match single_instance::acquire() {
         single_instance::Acquire::First(instance) => instance,
