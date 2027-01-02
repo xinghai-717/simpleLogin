@@ -927,8 +927,7 @@ impl eframe::App for MyApp {
                     self.tray_menu.close();
                     self.show_main_window(ctx);
                 }
-                // 右键：在鼠标位置弹自绘菜单。锚点要换算成 points，
-                // 顺带把「开机时自动打开」的注册表状态读一遍给菜单用
+                // 右键：在鼠标位置弹自绘菜单。锚点要换算成 points
                 crate::tray::TrayCmd::Menu { x, y } => {
                     let ppp = ctx.pixels_per_point();
                     let anchor = egui::pos2(x / ppp, y / ppp);
@@ -938,14 +937,9 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 托盘右键菜单：自己画的浮层（#36）。它是 immediate viewport，
-        // 开着的时候必须每帧调一次，不调 egui 就当窗口关掉了
+        // 托盘右键菜单：自己画的浮层（#36）。它是 deferred viewport，
+        // 开着的时候必须每帧注册一次，不注册 egui 就把那个窗口回收掉
         if self.tray_menu.is_open() {
-            // 菜单是独立的浮层窗口，主窗口该藏还得藏着；
-            // 顺手压一下可见性，别被顺带显示出来闪一下
-            if !self.is_window_visible {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
             let model = crate::traymenu::TrayMenuModel {
                 auto_login: self.smp_config.auto_login,
             };
