@@ -25,6 +25,8 @@ struct PopupWindow {
     cache: Arc<Mutex<egui_commonmark::CommonMarkCache>>,
     /// 底栏「不再提醒」勾没勾：勾了就在关闭时把「启动时弹出新公告」一起关掉
     dont_remind: bool,
+    /// 弹窗打开的时刻：弹窗提醒开着的时候要强制读满 MIN_READ_SECS 秒才能关
+    opened_at: std::time::Instant,
 }
 
 pub struct NoticePage {
@@ -165,6 +167,7 @@ impl NoticePage {
             ids,
             cache: Arc::new(Mutex::new(egui_commonmark::CommonMarkCache::default())),
             dont_remind: false,
+            opened_at: std::time::Instant::now(),
         });
     }
 
@@ -185,6 +188,14 @@ impl NoticePage {
         let cache = win.cache.clone();
         let mut dont_remind = win.dont_remind;
         let mut close = false;
+        // 云端弹窗提醒开着的时候，公告要强制读满 10 秒：先看完再决定关不关，
+        // 不然弹窗一闪而过等于没提醒
+        let remaining = MIN_READ_SECS - win.opened_at.elapsed().as_secs_f32();
+        let can_close = remaining <= 0.0;
+        if !can_close {
+            // 倒计时要一帧帧跳，不然数字卡住不动
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
 
         let p = gh::colors(ctx);
         let frame = egui::Frame::NONE
@@ -209,9 +220,13 @@ impl NoticePage {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if close_cross_button(ui, p.danger, p.control_fill_soft)
-                                        .clicked()
-                                    {
+                                    let x = close_cross_button(
+                                        ui,
+                                        p.danger,
+                                        p.control_fill_soft,
+                                        can_close,
+                                    );
+                                    if x.clicked() && can_close {
                                         close = true;
                                     }
                                 },
@@ -267,8 +282,22 @@ impl NoticePage {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    if gh::secondary_button(ui, "关闭").clicked() {
-                                        close = true;
+                                    if can_close {
+                                        if gh::secondary_button(ui, "关闭").clicked() {
+                                            close = true;
+                                        }
+                                    } else {
+                                        // 没读满就先亮一个禁用的关闭，右边配倒计时说明还差多久
+                                        let hint = format!("{} 秒后可关闭", remaining.ceil() as i64);
+                                        let _ = ui.add_enabled(
+                                            false,
+                                            egui::Button::new("关闭")
+                                                .fill(p.control_fill)
+                                                .stroke(egui::Stroke::new(1.0, p.hairline))
+                                                .corner_radius(egui::CornerRadius::same(6))
+                                                .min_size(egui::vec2(0.0, 27.0)),
+                                        );
+                                        gh::muted(ui, hint);
                                     }
                                 },
                             );
@@ -394,6 +423,9 @@ impl NoticePage {
         }
     }
 }
+
+/// 弹窗开着时公告最少要展示多久才能关（强制阅读）
+const MIN_READ_SECS: f32 = 10.0;
 
 /// 一条公告的卡片，标题可点开/收起（展开/收起带高度动画）
 fn notice_card(
@@ -521,20 +553,35 @@ fn close_cross_button(
     ui: &mut egui::Ui,
     color: egui::Color32,
     hover_bg: egui::Color32,
+    enabled: bool,
 ) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), sense);
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
-        if response.hovered() {
+        if response.hovered() && enabled {
             painter.rect_filled(rect, egui::CornerRadius::same(4), hover_bg);
         }
         let r = rect.shrink(7.0);
+        // 没读完之前画成淡色，表示这会儿点不动
+        let color = if enabled {
+            color
+        } else {
+            color.gamma_multiply(0.35)
+        };
         let stroke = egui::Stroke::new(1.6, color);
         painter.line_segment([r.left_top(), r.right_bottom()], stroke);
         painter.line_segment([r.right_top(), r.left_bottom()], stroke);
     }
-    response.on_hover_text("关闭")
+    if enabled {
+        response.on_hover_text("关闭")
+    } else {
+        response.on_hover_text("读满 10 秒后可以关闭")
+    }
 }
 
 /// 正文 + 链接，页面和弹窗共用
