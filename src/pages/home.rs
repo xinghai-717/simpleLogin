@@ -339,13 +339,16 @@ impl HomePage {
                                         toast_manager.push(ToastLevel::Success, "登录成功");
                                     }
                                     self.status = Some(AuthStatus::Online); // 👈 实时更新界面状态
-                                    // #37：同账号还有别的设备在线时会互相顶下线，先把话说清楚
-                                    if let Some(count) = online_count.filter(|c| *c > 1) {
+                                    // #37：成功页上「当前账号在线数」是门户在本次登录完成后给出的
+                                    // 账号在线设备数；>1 就意味着除了这台还有别的设备在用同一个账号，
+                                    // 两边会互相顶下线。门户到底含不含本机这一次不好断言，所以文案只说
+                                    // 「门户显示的值」，不写死成「还有 N-1 台」。
+                                    if let Some(count) = online_count.filter(|c| *c >= 2) {
                                         toast_manager.push(
                                             ToastLevel::Warning,
                                             format!(
-                                                "该账号当前有 {count} 台设备在线，本机与其他设备可能互相顶下线；\
-                                                 若非本机设备请先在门户「自助平台」把它们下线"
+                                                "门户显示该账号在线设备数：{count}；若除本机外还有别的设备用同一账号，会互相顶下线，\
+                                                 可去门户「自助平台」把其余设备下线"
                                             ),
                                         );
                                     }

@@ -1443,6 +1443,9 @@ fn submit_login_with_overrides(
         // 成功页会写「当前账号在线数：2」（#37）：同一账号在别的设备上也认证着，
         // 两边会互相顶下线，界面得提示一句，不然用户只会看到"莫名其妙掉线"
         let online_count = online_count_of(&visible);
+        if let Some(n) = online_count {
+            tracing::info!("成功页显示该账号在线设备数：{n}（门户给的原文含义：本次登录完成后的账号在线数）");
+        }
         LoginResult::Success {
             online_fields,
             visible,
