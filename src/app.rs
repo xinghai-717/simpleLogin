@@ -955,6 +955,10 @@ impl eframe::App for MyApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 清屏是透明的（托盘子窗口要露桌面），主窗口的底色在这儿补齐
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0, ui.visuals().panel_fill);
+
         self.toast_manager.render(ui.ctx());
 
         // 公告窗口是独立的系统窗口，关在哪个页面上都该弹出来
@@ -1107,7 +1111,10 @@ impl eframe::App for MyApp {
         }
     }
 
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        visuals.panel_fill.to_normalized_gamma_f32()
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // 清成「全透明黑」：托盘菜单那种子窗口要在圆角外面露出桌面，
+        // 一旦清成不透明的 panel_fill，圆角四角就是白的。
+        // 主窗口自己不是透明窗口，alpha 被系统忽略；底色由 ui() 开头那一下补齐。
+        [0.0, 0.0, 0.0, 0.0]
     }
 }
