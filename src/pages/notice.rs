@@ -3,7 +3,7 @@
 //! 配色全走设计令牌（`theme::gh`），字号、间距、圆角沿用现有页面，
 //! 免得为了一个公告页又长出一套新的视觉。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use eframe::egui;
 
@@ -44,6 +44,8 @@ pub struct NoticePage {
     closed: HashSet<String>,
     /// Markdown 渲染缓存，页面和弹窗共用
     cache: egui_commonmark::CommonMarkCache,
+    /// 每条公告正文的高度：展开/收起动画要知道该从多高缩到多高
+    body_heights: HashMap<String, f32>,
 }
 
 impl Default for NoticePage {
@@ -68,6 +70,7 @@ impl NoticePage {
             popup: None,
             closed: HashSet::new(),
             cache: egui_commonmark::CommonMarkCache::default(),
+            body_heights: HashMap::new(),
         }
     }
 
@@ -206,13 +209,9 @@ impl NoticePage {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let x = ui.add(
-                                        egui::Button::new(
-                                            egui::RichText::new("✕").size(15.0).color(p.danger),
-                                        )
-                                        .frame(false),
-                                    );
-                                    if x.clicked() {
+                                    if close_cross_button(ui, p.danger, p.control_fill_soft)
+                                        .clicked()
+                                    {
                                         close = true;
                                     }
                                 },
@@ -257,7 +256,7 @@ impl NoticePage {
 
                 // 底栏
                 egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .inner_margin(egui::Margin::symmetric(14, 12))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
@@ -278,6 +277,8 @@ impl NoticePage {
                                 },
                             );
                         });
+                        // 底栏底下多留一口气：按钮不再顶着外框下边线
+                        ui.add_space(4.0);
                     });
             });
 
@@ -377,9 +378,10 @@ impl NoticePage {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 let cache = &mut self.cache;
+                let heights = &mut self.body_heights;
                 for item in &board.notices {
                     let is_unread = !notice::is_read(&config.read_notices, &item.id);
-                    notice_card(ui, item, is_unread, &mut self.closed, cache);
+                    notice_card(ui, item, is_unread, &mut self.closed, cache, heights);
                     if is_unread {
                         // 正文就在眼前了，算读过；不然每次打开都挂在未读里
                         notice::mark_read(&mut config.read_notices, &item.id);
@@ -397,13 +399,14 @@ impl NoticePage {
     }
 }
 
-/// 一条公告的卡片，标题可点开/收起
+/// 一条公告的卡片，标题可点开/收起（展开/收起带高度动画）
 fn notice_card(
     ui: &mut egui::Ui,
     item: &Notice,
     unread: bool,
     closed: &mut HashSet<String>,
     cache: &mut egui_commonmark::CommonMarkCache,
+    heights: &mut HashMap<String, f32>,
 ) {
     let open = !closed.contains(&item.id);
     let p = gh::colors(ui.ctx());
@@ -453,18 +456,91 @@ fn notice_card(
             } else {
                 closed.remove(&item.id);
             }
+            // 收起/展开都要动起来：点完立刻申请重绘，动画才会一帧帧走
+            ui.ctx().request_repaint();
         }
         let _ = response.on_hover_text(if open { "点击收起" } else { "点击展开" });
 
-        // 正文和链接都由 notice_body 出，别在这再加一次，不然会顶出两条一样的链接
-        if open {
-            ui.add_space(6.0);
+        // 正文和链接都由 notice_body 出，别在这再加一次，不然会顶出两条一样的链接。
+        // 展开/收起不是瞬间切换：先把正文完整画一次量出高度，之后按比例给高度并裁剪，
+        // 中间任何一帧都不会把卡片撑破。
+        const GAP: f32 = 6.0;
+        let anim_id = ui.id().with(("notice_open_anim", item.id.as_str()));
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(anim_id, open, 0.18)
+            .clamp(0.0, 1.0);
+
+        if open && heights.get(&item.id).is_none() {
+            // 第一次展开：正常排版，顺手把真实高度记下来
+            ui.add_space(GAP);
+            let before = ui.cursor().top();
             notice_body(ui, item, cache);
+            let h = ui.cursor().top() - before;
+            if h > 0.0 {
+                heights.insert(item.id.clone(), h);
+            }
+            return;
         }
+
+        let full = heights.get(&item.id).copied().unwrap_or(0.0);
+        if full <= 0.0 {
+            return;
+        }
+        if t >= 1.0 {
+            ui.add_space(GAP);
+            let before = ui.cursor().top();
+            notice_body(ui, item, cache);
+            let h = ui.cursor().top() - before;
+            if h > 0.0 && (h - full).abs() > 0.5 {
+                heights.insert(item.id.clone(), h);
+            }
+            return;
+        }
+        if t <= 0.0 {
+            return;
+        }
+
+        // 动画中：只占动画后的高度，内容按完整高度画进这块区域再裁掉超出的部分
+        let h = (full + GAP) * t;
+        let width = ui.available_width();
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(width, h), egui::Sense::hover());
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(rect.min, egui::vec2(width, full + GAP)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child.add_space(GAP);
+        child.set_width(width);
+        notice_body(&mut child, item, cache);
+        ui.ctx().request_repaint();
     });
 }
 
-/// 弹窗里的标题行（没有卡片外框）
+/// 右上角关闭图标：自己画两条斜线，不依赖字体里的 ✕ 字形
+/// （默认字体没有 U+2715，用文字画出来就是个红方块）
+fn close_cross_button(
+    ui: &mut egui::Ui,
+    color: egui::Color32,
+    hover_bg: egui::Color32,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, egui::CornerRadius::same(4), hover_bg);
+        }
+        let r = rect.shrink(7.0);
+        let stroke = egui::Stroke::new(1.6, color);
+        painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+        painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+    }
+    response.on_hover_text("关闭")
+}
+
 /// 正文 + 链接，页面和弹窗共用
 fn notice_body(ui: &mut egui::Ui, item: &Notice, cache: &mut egui_commonmark::CommonMarkCache) {
     if !item.body.trim().is_empty() {
