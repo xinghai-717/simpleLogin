@@ -526,7 +526,7 @@ impl MyApp {
         // 把内容画新的，restore_wait 数完再挪过去，见 step_restore_move
         self.restore_pos = self.hidden_pos.take().or_else(|| centered_window_pos(ctx));
         self.restore_wait = RESTORE_FRAMES;
-        tracing::info!("叫回主窗口：先在停放位画一帧");
+        tracing::debug!("叫回主窗口：先在停放位画一帧");
         ctx.request_repaint();
     }
 
@@ -539,7 +539,7 @@ impl MyApp {
         if self.restore_wait == 0
             && let Some(pos) = self.restore_pos.take()
         {
-            tracing::info!("主窗口挪回 ({:.0},{:.0})", pos.x, pos.y);
+            tracing::debug!("主窗口挪回 ({:.0},{:.0})", pos.x, pos.y);
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
         }
         ctx.request_repaint();
@@ -1026,7 +1026,7 @@ impl eframe::App for MyApp {
                 crate::tray::TrayCmd::Menu { x, y } => {
                     let ppp = ctx.pixels_per_point();
                     let anchor = egui::pos2(x / ppp, y / ppp);
-                    tracing::info!("右键弹菜单：锚点 ({:.0},{:.0})", anchor.x, anchor.y);
+                    tracing::debug!("右键弹菜单：锚点 ({:.0},{:.0})", anchor.x, anchor.y);
                     self.tray_menu.open_at(anchor);
                     // 主窗口不再为弹菜单而离场了。
                     //

@@ -380,7 +380,7 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
                 win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
             if ok {
                 s.corner_done = true;
-                tracing::info!("菜单窗圆角外形已设");
+                tracing::debug!("菜单窗圆角外形已设");
             }
         }
         #[cfg(not(windows))]
@@ -391,7 +391,7 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
 
     if open && s.diag < 2 {
         s.diag += 1;
-        tracing::info!(
+        tracing::debug!(
             "[诊断] 菜单打开第 {} 帧: 窗口内 {:.0}x{:.0}pt ppp={:.2} 焦点={:?}",
             s.diag,
             ui.max_rect().width(),
@@ -406,7 +406,7 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     if open && !s.moved {
         s.moved = true;
         let ppp = ui.ctx().pixels_per_point();
-        tracing::info!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
+        tracing::debug!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
         // 位置用 SetWindowPos 自己挪（SWP_NOREDRAW）：窗口里画好的内容原样搬过去，
         // 不让系统先擦一格空白再等下一帧，也不激活窗口（激活会让系统整窗重画一次）
         #[cfg(windows)]

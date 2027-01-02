@@ -235,7 +235,7 @@ mod imp {
             return;
         }
         // SAFETY: hwnd 是刚确认过的顶层窗口
-        tracing::warn!("有窗口被显示出来: {}", unsafe { describe(hwnd) });
+        tracing::debug!("有窗口被显示出来: {}", unsafe { describe(hwnd) });
     }
 
     /// 装一个「窗口被显示」的事件钩子。
@@ -256,7 +256,7 @@ mod imp {
                 WINEVENT_OUTOFCONTEXT,
             );
             if hook.is_null() {
-                tracing::warn!("装窗口显示事件钩子失败");
+                tracing::debug!("装窗口显示事件钩子失败");
             }
         }
     }
