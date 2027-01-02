@@ -499,6 +499,9 @@ impl MyApp {
     /// 把主窗口叫出来（托盘左键、菜单「打开主界面」都走这里）
     fn show_main_window(&mut self, ctx: &egui::Context) {
         self.is_window_visible = true;
+        // 系统层面先放开：摘掉隐藏时打的 WS_EX_NOACTIVATE 并显式显示
+        // （隐藏时窗口被我们直接动过，winit 自己的可见性状态可能已经过时）
+        crate::winwatch::show_main();
         // 先摆回原来的位置再显示，否则会先在屏幕外亮一帧
         if let Some(pos) = self.hidden_pos.take().or_else(|| centered_window_pos(ctx)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
@@ -597,9 +600,14 @@ impl eframe::App for MyApp {
         // 否则点了「显示主界面 / 退出」一点反应都没有
         crate::tray::pump_gtk_events();
 
+        // 窗口探针：12ms 采样本进程可见窗口 + 前台窗口，一变就写日志。
+        // 「右键托盘时闪一下的大空窗」这类问题只能靠它抓现行
+        crate::winwatch::start_trace();
+
         // 单实例：另一个进程请求把本窗口激活（用户又双击了一次图标）
         if self.single_instance.take_activation_request() {
             self.is_window_visible = true;
+            crate::winwatch::show_main();
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -884,6 +892,9 @@ impl eframe::App for MyApp {
                     self.is_window_visible = false;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     self.park_root_offscreen(ctx);
+                    // 系统层面也按下去：挪到屏幕外 + SW_HIDE + 掐掉激活，
+                    // 之后再被系统"顺带"摆出来也只会摆在屏幕外
+                    crate::winwatch::hide_main();
                 }
                 #[cfg(target_os = "linux")]
                 {
@@ -919,6 +930,7 @@ impl eframe::App for MyApp {
                     // 隐藏主窗口（实现“最小化到托盘”）
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
                     self.park_root_offscreen(ctx);
+                    crate::winwatch::hide_main();
                 }
 
                 // 记录窗口状态为隐藏（供托盘逻辑使用）
@@ -986,19 +998,29 @@ impl eframe::App for MyApp {
             }
         }
 
-        // 菜单开着的时候主窗口必须一直藏着。Windows 上建子窗口 / 抢前台
-        // 有时会把主窗口顶出来闪一下（截图里那个带标题栏的大空窗就是它），
-        // 这里每帧按回去，真发生了也留条日志方便定位
-        if self.tray_menu.is_open() && !self.is_window_visible {
-            if ctx.input(|i| i.viewport().visible()).unwrap_or(false) {
-                tracing::warn!("托盘菜单打开时主窗口被顶了出来，重新隐藏");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            // egui 那边不一定感知得到（系统直接顶出来的窗口它看不见），
-            // 所以再问一遍系统、在系统层面收起一次
+        // 只要我们自己认为窗口是藏着的，就每帧让系统也保持一致。
+        //
+        // Windows 上建子窗口 / 抢前台有时会把已经隐藏的主窗口又摆回前台闪一下，
+        // 而 egui 侧完全看不到这个变化（`viewport().visible()` 一直是 false，
+        // 那条 warn 从来没打出来过）。所以这里不靠 egui 判断，直接在系统层面
+        // 每帧按下去一次：挪到屏幕外 + SW_HIDE + WS_EX_NOACTIVATE（掐掉激活，
+        // 断掉「被激活顺带摆出来」这条路）。任何时机冒头都压得住，
+        // 也顺手留条日志，下次还能看出是什么时刻被顶出来的
+        if !self.is_window_visible {
             #[cfg(windows)]
-            if crate::traymenu::win32_hide_main_window() {
-                tracing::warn!("托盘菜单打开时主窗口被系统顶了出来，已直接收起");
+            {
+                let pushed = crate::winwatch::hide_main();
+                if self.tray_menu.is_open() {
+                    if ctx.input(|i| i.viewport().visible()).unwrap_or(false) {
+                        tracing::warn!("托盘菜单打开时主窗口被顶了出来，重新隐藏");
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    }
+                    if pushed {
+                        tracing::warn!("托盘菜单打开时主窗口被系统顶了出来，已收起并挪到屏幕外");
+                    }
+                } else if pushed {
+                    tracing::warn!("主窗口在藏着的时候被系统顶了出来，已收起并挪到屏幕外");
+                }
             }
         }
 

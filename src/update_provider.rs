@@ -434,7 +434,7 @@ fn update_payload(version: &str, sha256: &str, force: bool, expires: &str, seq: 
 /// 用内置公钥验清单签名；解不开、对不上都当安全事件处理
 fn verify_update_sig(payload: &str, sig_b64: &str, pubkey_b64: &str) -> shipup::Result<()> {
     use base64::Engine as _;
-    use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+    use ed25519_dalek::{Signature, VerifyingKey};
 
     let engine = base64::engine::general_purpose::STANDARD;
     let pk_raw = engine
