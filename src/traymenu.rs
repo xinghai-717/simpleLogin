@@ -280,7 +280,10 @@ impl TrayMenu {
             .with_title("SimpleLogin 菜单")
             .with_decorations(false)
             .with_resizable(false)
-            .with_transparent(true)
+            // 不透明的：GL 交换链在 Windows 上本来就没有 alpha 通道，
+            // 透明只换来了"分层窗口"这条 DWM 合成路径——图层内容还没落地时，
+            // 分层窗口会按整个矩形露一下（看上去就是一个大空窗）。圆角已经由
+            // SetWindowRgn 直接把窗口外形裁掉了，不需要逐像素透明
             .with_always_on_top()
             // 托盘菜单不该在任务栏留条目
             .with_taskbar(false)
