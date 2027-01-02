@@ -99,8 +99,31 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: 日志
-      description: 日志在软件日志页点打开日志目录就能自动打开，文件名如 `26-12-13_11-41-01_SimpleLogin.log`。请直接粘贴日志原文，或把日志文件拖如此框上传
+      label: 日志文本
+      description: 日志在软件日志页点「打开日志目录」就能自动打开，文件名如 `26-12-13_11-41-01_SimpleLogin.log`。内容不多就直接粘贴在这里；不方便贴就走下面的「日志文件」
+      placeholder: 粘贴日志原文（贴一段也行，但至少要包含出错前后的几行）
       render: text
     validations:
-      required: true
+      required: false
+
+  - type: upload
+    id: logs_file
+    attributes:
+      label: 日志文件
+      description: |-
+        把日志文件拖到这个框里，或点一下选文件，可以一次传多个。
+        支持 .log / .txt / .zip / 截图 / 录屏 / .pdf，单个文件 25 MB 以内（视频 100 MB）。
+        文件太大就压缩成 zip 再传。
+        **注意：上传的文件在 issue 里是公开可访问的**，传之前先删掉账号密码、姓名学号之类的个人信息。
+    validations:
+      required: false
+      accept: ".log,.txt,.zip,.gz,.png,.jpg,.jpeg,.gif,.webp,.mp4,.mov,.pdf"
+
+  - type: checkboxes
+    id: logs_confirm
+    attributes:
+      label: 日志已提供
+      description: 上面两栏至少要填一个，不然没法定位问题
+      options:
+        - label: 我已经上传日志文件，或在「日志文本」里粘贴了日志原文
+          required: true
