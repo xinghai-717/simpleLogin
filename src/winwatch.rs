@@ -12,10 +12,38 @@
 mod imp {
     use core::ffi::c_void;
 
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
+        fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn GetParent(hwnd: *mut c_void) -> *mut c_void;
+        fn SetWinEventHook(
+            event_min: u32,
+            event_max: u32,
+            module: *mut c_void,
+            proc: Option<WinEventProc>,
+            pid: u32,
+            tid: u32,
+            flags: u32,
+        ) -> *mut c_void;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
         fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
         fn SetWindowPos(
             hwnd: *mut c_void,
@@ -126,10 +154,122 @@ mod imp {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
     }
+
+    type WinEventProc = unsafe extern "system" fn(
+        hook: *mut c_void,
+        event: u32,
+        hwnd: *mut c_void,
+        id_object: i32,
+        id_child: i32,
+        thread: u32,
+        time: u32,
+    );
+
+    /// 0x8002 = EVENT_OBJECT_SHOW：任何窗口被显示出来都会触发
+    const EVENT_OBJECT_SHOW: u32 = 0x8002;
+    /// 回调在装钩子的线程的消息循环里跑，不需要 DLL 注入
+    const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+
+    /// 一扇窗口一句话：类名 / 标题 / 可见性 / 位置尺寸
+    fn describe(hwnd: *mut c_void) -> String {
+        let mut title = [0u16; 256];
+        // SAFETY: 缓冲区长度和传入的 max 对得上
+        let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), 256) };
+        let title = String::from_utf16_lossy(&title[..n.clamp(0, 256) as usize]);
+        let mut class = [0u16; 256];
+        // SAFETY: 同上
+        let m = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), 256) };
+        let class = String::from_utf16_lossy(&class[..m.clamp(0, 256) as usize]);
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: rect 是本栈上的 4 个 i32
+        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        // SAFETY: hwnd 有效
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+        format!(
+            "{:x}#{class}\"{title}\" visible={visible} {}x{}@({},{})",
+            hwnd as usize,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            rect.left,
+            rect.top
+        )
+    }
+
+    unsafe extern "system" fn on_show(
+        _hook: *mut c_void,
+        _event: u32,
+        hwnd: *mut c_void,
+        id_object: i32,
+        id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        // 只要顶层窗口本身（OBJID_WINDOW / 无子对象）
+        if id_object != 0 || id_child != 0 || hwnd.is_null() {
+            return;
+        }
+        // SAFETY: 下面都是普通查询
+        let (ours, wide, visible) = unsafe {
+            // 子窗口不关心
+            if !GetParent(hwnd).is_null() {
+                return;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            let mut rect = Rect {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let _ = GetWindowRect(hwnd, &mut rect);
+            (
+                pid == GetCurrentProcessId(),
+                rect.right - rect.left >= 1200,
+                IsWindowVisible(hwnd) != 0,
+            )
+        };
+        // 本进程的窗口 + 别的进程宽得离谱的窗口（调试版的控制台归 conhost 所有，
+        // 不这么放开就抓不到）都要看
+        if !visible || !(ours || wide) {
+            return;
+        }
+        // SAFETY: hwnd 是刚确认过的顶层窗口
+        tracing::warn!("有窗口被显示出来: {}", unsafe { describe(hwnd) });
+    }
+
+    /// 装一个「窗口被显示」的事件钩子。
+    ///
+    /// 事件驱动、纯回调，没有任何轮询开销（之前的 4ms 采样线程把 cpu 吃满了）。
+    /// 闪现的窗口只要是被"显示"出来的，这一行日志就会记下它的句柄、类名、
+    /// 标题和尺寸；如果一条都没有，说明那一闪是已存在窗口的画面问题，不是窗口。
+    pub fn install_show_hook() {
+        // SAFETY: 回调签名和系统约定一致；句柄故意不回收，进程退出时一起清掉
+        unsafe {
+            let hook = SetWinEventHook(
+                EVENT_OBJECT_SHOW,
+                EVENT_OBJECT_SHOW,
+                core::ptr::null_mut(),
+                Some(on_show),
+                0,
+                0,
+                WINEVENT_OUTOFCONTEXT,
+            );
+            if hook.is_null() {
+                tracing::warn!("装窗口显示事件钩子失败");
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
-pub use imp::{hide_main, hide_own_console, show_main};
+pub use imp::{hide_main, hide_own_console, install_show_hook, show_main};
+
 
 #[cfg(not(windows))]
 mod stub {
@@ -141,7 +281,9 @@ mod stub {
     pub fn show_main() {}
 
     pub fn hide_own_console() {}
+
+    pub fn install_show_hook() {}
 }
 
 #[cfg(not(windows))]
-pub use stub::{hide_main, hide_own_console, show_main};
+pub use stub::{hide_main, hide_own_console, install_show_hook, show_main};

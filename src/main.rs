@@ -118,6 +118,8 @@ fn main() {
     // 位置正好压在主窗口后面：主窗口一藏起来 / 被顶掉，露出来的就是它
     // —— 那个"只有边框和标题栏的大空窗"。自己独占的控制台直接藏掉
     winwatch::hide_own_console();
+    // 「窗口被显示」事件钩子：事件驱动、零轮询开销，专门抓偶发闪出来的窗口
+    winwatch::install_show_hook();
 
     // 单实例：已经有进程在跑，就通知它把窗口提到前面，本进程直接退出
     let single_instance = match single_instance::acquire() {

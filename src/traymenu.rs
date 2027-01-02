@@ -354,6 +354,7 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
         s.painted = drawn + 1;
     }
     if drawn + 1 == PAINT_BEFORE_MOVE {
+        tracing::info!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::OuterPosition(s.pos));
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
