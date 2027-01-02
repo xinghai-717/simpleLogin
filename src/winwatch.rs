@@ -6,7 +6,7 @@
 //!   * 把主窗口挪到屏幕外并 `SW_HIDE`；
 //!   * 打上 `WS_EX_NOACTIVATE`，让系统根本不会激活它（激活时被"顺带"摆出来
 //!     是这类闪窗最常见的来源）；
-//! 另外有个 12ms 采样一次的探针，窗口集合一变就写一行日志，闪一下就没了的
+//! 另外有个 4ms 采样一次的探针，窗口集合一变就写一行日志，闪一下就没了的
 //! 窗口也能抓住。
 
 #[cfg(windows)]
@@ -155,15 +155,16 @@ mod imp {
     static TRACE_ONSCREEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
     static TRACE_OFFSCREEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-    /// 起窗口探针（只起一次）。12ms 采样，只在"可见窗口集合 / 前台窗口"变了时写日志。
+    /// 起窗口探针（只起一次）。4ms 采样，只在"可见窗口集合 / 前台窗口"变了时写日志。
+    /// 4ms 是为了抓住一闪就没的异常窗口（12ms 会漏掉半帧的闪现）。
     pub fn start_trace() {
         if TRACE_STARTED.swap(true, Ordering::SeqCst) {
             return;
         }
         std::thread::spawn(|| {
-            tracing::info!("窗口探针已启动：12ms 采样一次，窗口集合一变就记一行");
+            tracing::info!("窗口探针已启动：4ms 采样一次，窗口集合一变就记一行");
             loop {
-                std::thread::sleep(Duration::from_millis(12));
+                std::thread::sleep(Duration::from_millis(4));
                 let sig = signature();
                 let changed = match TRACE_LAST.lock() {
                     Ok(mut last) => {
@@ -228,7 +229,11 @@ mod imp {
         let visible = unsafe { IsWindowVisible(hwnd) } != 0;
         // SAFETY: 同上
         let iconic = unsafe { IsIconic(hwnd) } != 0;
-        let line = describe(hwnd, iconic);
+        let mut line = describe(hwnd, iconic);
+        if visible && is_oversized(hwnd) {
+            // 可见、但尺寸大得离谱：多半就是用户看到的那一闪
+            line.push_str(" [大]");
+        }
         if visible {
             if let Ok(mut buf) = TRACE_ONSCREEN.lock() {
                 buf.push(line);
@@ -237,6 +242,16 @@ mod imp {
             buf.push(line);
         }
         1
+    }
+
+    /// 可见窗口比 1200 还宽（托盘菜单 271、主窗口 856，都不该这么大）
+    fn is_oversized(hwnd: *mut c_void) -> bool {
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        // SAFETY: hwnd 有效，rect 是本栈变量
+        if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+            return false;
+        }
+        rect.right - rect.left >= 1200
     }
 
     fn describe(hwnd: *mut c_void, iconic: bool) -> String {

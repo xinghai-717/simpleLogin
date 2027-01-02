@@ -46,6 +46,12 @@ const CARD_W: f32 = 226.0;
 /// 这样「窗口已创建但还没画过」的那一瞬间永远不会被看到
 /// （右键时偶然一闪的大空窗就是它）。
 const OFFSCREEN: f32 = -16000.0;
+/// 在屏幕外画满几帧才把窗口挪到鼠标旁边。
+///
+/// 一帧不够：窗口是新建的第二块 GL 窗口（透明、图层化），创建时被系统按
+/// CW_USEDEFAULT 摆了默认大小，交换链第一次 present 有时会晚一两帧才真正落地，
+/// 挪得太早就会看见"只有一个框、没内容的空窗"。3 帧 ≈ 50ms，肉眼无感。
+const PAINT_BEFORE_MOVE: u8 = 3;
 /// 顶栏行高
 const HEADER: f32 = 30.0;
 /// 一级项行高
@@ -94,8 +100,8 @@ struct Shared {
     open: bool,
     /// 拿到过一次焦点之后，失焦就当点了外面
     focused_once: bool,
-    /// 内容画出来过没有：没画之前窗口在屏幕外，画完才把它挪到位
-    painted: bool,
+    /// 在屏幕外画满几帧了：没画够之前窗口留在屏幕外，画够了才挪到位
+    painted: u8,
     /// 卡片该出现在哪（points）。窗口建在屏幕外，画完第一帧照这个值挪过来
     pos: egui::Pos2,
     /// 点中的动作，等主循环来取
@@ -125,7 +131,7 @@ impl Default for TrayMenu {
                 model: TrayMenuModel::default(),
                 open: false,
                 focused_once: false,
-                painted: false,
+                painted: 0,
                 pos: egui::Pos2::ZERO,
                 action: None,
             })),
@@ -152,7 +158,7 @@ impl TrayMenu {
         if let Ok(mut shared) = self.shared.lock() {
             shared.open = true;
             shared.focused_once = false;
-            shared.painted = false;
+            shared.painted = 0;
             shared.action = None;
         }
     }
@@ -284,7 +290,7 @@ impl TrayMenu {
             .with_visible(true)
             .with_inner_size([win_size.x, win_size.y])
             // 没画过就先摆屏幕外，画完下一帧再挪到位（挪的时候窗口里已经有内容了）
-            .with_position(if painted {
+            .with_position(if painted >= PAINT_BEFORE_MOVE {
                 egui::pos2(card.x, card.y)
             } else {
                 egui::pos2(OFFSCREEN, OFFSCREEN)
@@ -347,14 +353,18 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     let card = ui.max_rect().expand(1.0);
     let painter = ui.painter().clone();
 
-    // 第一帧：内容已经在屏幕外画完了。把窗口外形按圆角裁一下，
-    // 再叫父窗口重跑一帧——那一帧会把窗口从屏幕外挪到鼠标旁边
-    if !s.painted {
-        s.painted = true;
+    // 头一帧：把窗口外形按圆角裁一下（窗口这时还在屏幕外）
+    let drawn = s.painted;
+    if drawn == 0 {
         #[cfg(windows)]
         win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
-        // 窗口是在屏幕外建出来的，内容画好了才挪到鼠标旁边：
-        // 挪过去的那一帧窗口里已经有完整内容，所以看不到空白一闪
+    }
+    // 在屏幕外攒够 PAINT_BEFORE_MOVE 帧再挪：挪过去的时候交换链里已经有画好的内容，
+    // 所以看不到空白一闪
+    if drawn < PAINT_BEFORE_MOVE {
+        s.painted = drawn + 1;
+    }
+    if drawn + 1 == PAINT_BEFORE_MOVE {
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::OuterPosition(s.pos));
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);

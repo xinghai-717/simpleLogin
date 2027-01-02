@@ -49,6 +49,10 @@ pub struct MyApp {
     menu_hid_root: bool,
     /// 缩进托盘前窗口的位置，叫回来时按它摆回去
     hidden_pos: Option<egui::Pos2>,
+    /// 叫回主窗口的第二步还有几帧：>0 表示窗口已经在屏幕外亮了，等着画完再挪过去
+    restore_wait: u8,
+    /// 第二步要把窗口挪到的位置
+    restore_pos: Option<egui::Pos2>,
     /// 上一帧是不是最小化状态，用来抓「刚点最小化」这一下
     last_minimized: bool,
     /// 启动动画（开机自启直接进托盘时不放）
@@ -183,6 +187,14 @@ fn park_window_offscreen_now() {}
 const PARK_X: f32 = -16000.0;
 const PARK_Y: f32 = -16000.0;
 
+/// 叫回主窗口时先在屏幕外的停放位置画几帧，再挪到用户眼前。
+///
+/// 隐藏期间 egui 根本不画（`glow_integration` 里 `is_visible == false` 会跳过
+/// painter），所以窗口一被显示出来，交换链里还是藏之前那张旧内容——
+/// 直接挪到屏幕上就是"一个空窗闪一下"。先让它在看不见的地方亮一帧、把内容
+/// 画新的，再挪过去。2 帧足够覆盖"显示到绘制完成"这一段。
+const RESTORE_FRAMES: u8 = 2;
+
 fn centered_window_pos(ctx: &egui::Context) -> Option<egui::Pos2> {
     let monitor = ctx.input(|i| i.viewport().monitor_size)?;
     let size = ctx
@@ -278,6 +290,8 @@ impl MyApp {
             parked_offscreen: start_minimized,
             menu_hid_root: false,
             hidden_pos: None,
+            restore_wait: 0,
+            restore_pos: None,
             last_minimized: false,
             splash: if start_minimized {
                 None
@@ -489,6 +503,8 @@ impl MyApp {
     /// 光 Visible(false) 不够：Windows 上偶尔会在弹托盘菜单的那一刻把主窗口
     /// 顶出来一帧（egui 侧都看不到这个变化），停在屏幕外就算被顶出来也看不见。
     fn park_root_offscreen(&mut self, ctx: &egui::Context) {
+        // 又要藏起来了，还没走完的「挪回用户眼前」作废
+        self.cancel_restore_move();
         if let Some(rect) = ctx.input(|i| i.viewport().outer_rect)
             && rect.min.x > -8000.0
         {
@@ -505,13 +521,35 @@ impl MyApp {
         // 系统层面先放开：摘掉隐藏时打的 WS_EX_NOACTIVATE 并显式显示
         // （隐藏时窗口被我们直接动过，winit 自己的可见性状态可能已经过时）
         crate::winwatch::show_main();
-        // 先摆回原来的位置再显示，否则会先在屏幕外亮一帧
-        if let Some(pos) = self.hidden_pos.take().or_else(|| centered_window_pos(ctx)) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        // 但先别挪到用户眼前：这会儿窗口还停在屏幕外的停放位置，亮起来的第一帧
+        // 交换链里是隐藏之前的旧内容（egui 隐藏期间跳过绘制）。先在看不见的地方
+        // 把内容画新的，restore_wait 数完再挪过去，见 step_restore_move
+        self.restore_pos = self.hidden_pos.take().or_else(|| centered_window_pos(ctx));
+        self.restore_wait = RESTORE_FRAMES;
+        ctx.request_repaint();
+    }
+
+    /// 每帧推进一步「把主窗口挪回用户眼前」：等屏幕外那几帧画完再挪
+    fn step_restore_move(&mut self, ctx: &egui::Context) {
+        if self.restore_wait == 0 {
+            return;
+        }
+        self.restore_wait -= 1;
+        if self.restore_wait == 0
+            && let Some(pos) = self.restore_pos.take()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
+        ctx.request_repaint();
+    }
+
+    /// 取消还没走完的「叫回来」第二步（又被藏起来了）
+    fn cancel_restore_move(&mut self) {
+        self.restore_wait = 0;
+        self.restore_pos = None;
     }
 
     /// 退出（托盘菜单「退出」、图标消失后也没别的入口）
@@ -609,13 +647,11 @@ impl eframe::App for MyApp {
 
         // 单实例：另一个进程请求把本窗口激活（用户又双击了一次图标）
         if self.single_instance.take_activation_request() {
-            self.is_window_visible = true;
-            crate::winwatch::show_main();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.request_repaint();
+            self.show_main_window(ctx);
         }
+
+        // 叫回主窗口的第二步：屏幕外已经画过一帧了，现在把它挪到用户眼前
+        self.step_restore_move(ctx);
 
         if self.smp_config.auto_login != self.last_auto_login {
             let status = if self.smp_config.auto_login { "开启" } else { "关闭" };
