@@ -372,11 +372,21 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     let card = ui.max_rect().expand(1.0);
     let painter = ui.painter().clone();
 
-    // 圆角外形设一次就够
+    // 圆角外形设一次就够；窗口刚建出来那帧可能还没标题/尺寸，没设上就接着试
     if !s.corner_done {
-        s.corner_done = true;
         #[cfg(windows)]
-        win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
+        {
+            let ok =
+                win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
+            if ok {
+                s.corner_done = true;
+                tracing::info!("菜单窗圆角外形已设");
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            s.corner_done = true;
+        }
     }
 
     if open && s.diag < 2 {
@@ -392,13 +402,18 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     }
 
     // 打开的这一帧：窗口里本来就画着完整的菜单（平时在屏幕外也是这么画的），
-    // 所以只需要把它挪到鼠标旁边、要一下焦点，中间没有任何"先亮一个空框"的窗口期
+    // 所以只需要把它挪到鼠标旁边，中间没有任何"先亮一个空框"的窗口期
     if open && !s.moved {
         s.moved = true;
         let ppp = ui.ctx().pixels_per_point();
         tracing::info!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
         // 位置用 SetWindowPos 自己挪（SWP_NOREDRAW）：窗口里画好的内容原样搬过去，
         // 不让系统先擦一格空白再等下一帧，也不激活窗口（激活会让系统整窗重画一次）
+        #[cfg(windows)]
+        {
+            // 窗口万一被重建过（新窗口没有外形），打开时补一次
+            win32::round_region((CORNER as f32 * ppp).round() as i32);
+        }
         #[cfg(windows)]
         win32::move_window(
             (s.pos.x * ppp).round() as i32,
@@ -705,12 +720,13 @@ mod win32 {
     /// 比透明通道靠谱：不依赖 GL 交换链有没有 alpha，也不依赖系统版本。
     /// 圆角外面的像素会被窗口区域整个裁掉，桌面透出来；系统的窗口投影
     /// 也跟着这个外形走，所以不会再有一圈方形阴影。
-    pub fn round_region(radius_px: i32) {
+    /// 返回 true 表示确实设上了；窗口还没建好/还没标题时会失败，调用方接着重试
+    pub fn round_region(radius_px: i32) -> bool {
         let title: Vec<u16> = "SimpleLogin 菜单\0".encode_utf16().collect();
         // SAFETY: 标题是本进程自己设的 NUL 结尾宽字符串，只查自己的窗口
         let hwnd = unsafe { FindWindowW(core::ptr::null(), title.as_ptr()) };
         if hwnd.is_null() {
-            return;
+            return false;
         }
 
         let mut rect = Rect {
@@ -721,25 +737,27 @@ mod win32 {
         };
         // SAFETY: rect 指向本栈上的 4 个 i32，符合 GetClientRect 的约定
         if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
-            return;
+            return false;
         }
         let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
         if w <= 0 || h <= 0 {
-            return;
+            return false;
         }
         // CreateRoundRectRgn 的椭圆宽高是 2 倍半径，右下角要 +1 才是闭区间
         let d = (radius_px * 2).max(1);
         // SAFETY: 参数都是本栈整数，返回的是系统新区域句柄
         let rgn = unsafe { CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d) };
         if rgn.is_null() {
-            return;
+            return false;
         }
         // SAFETY: SetWindowRgn 成功后区域归系统所有，只有失败才由我们释放
         if unsafe { SetWindowRgn(hwnd, rgn, 0) } == 0 {
             unsafe {
                 let _ = DeleteObject(rgn);
             }
+            return false;
         }
+        true
     }
 
     /// 光标屏幕坐标（物理像素）
