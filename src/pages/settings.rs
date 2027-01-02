@@ -142,6 +142,22 @@ impl SettingsPage {
         banned
     }
 
+    /// 自动更新开关能不能改：Windows 才有发布包，且要 L3-Owner 授权
+    pub fn auto_update_unlocked(&self) -> bool {
+        cfg!(windows)
+            && matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner)
+    }
+
+    /// 托盘菜单也能改这些开关，改完把本页的本地副本对齐，
+    /// 免得同一个开关在托盘里是开、切回设置页还是关
+    pub fn sync_from_config(&mut self, config: &SmpConfig) {
+        self.autostart_enabled = autostart::is_autostart_enabled().unwrap_or(false);
+        self.minimize_on_autostart = config.minimize_on_autostart;
+        self.minimize_to_tray = config.minimize_to_tray;
+        self.auto_login_enabled = config.auto_login;
+        self.auto_update = config.auto_update;
+    }
+
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,

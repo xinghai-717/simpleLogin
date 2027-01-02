@@ -37,6 +37,10 @@ pub struct MyApp {
     tray_rx: Option<std::sync::mpsc::Receiver<crate::tray::TrayCmd>>,
     /// 托盘图标当前是否显示（跟着设置里的「托盘图标」开关走）
     tray_icon_shown: bool,
+    /// 托盘右键菜单（自己画的，不走系统菜单，见 traymenu.rs）
+    tray_menu: crate::traymenu::TrayMenu,
+    /// 托盘菜单里「开机时自动打开」的当前值：读注册表有成本，每次开菜单时刷一次
+    tray_menu_autostart: bool,
     /// 窗口是否可见
     is_window_visible: bool,
     /// 本次是开机自启拉起来的，且用户要求缩到托盘
@@ -230,17 +234,13 @@ impl MyApp {
         let client = make_client();
 
         let status = if config.auto_login { "开启" } else { "关闭" };
+        let tray_menu_autostart = crate::autostart::is_autostart_enabled().unwrap_or(false);
         // 托盘事件交给后台线程阻塞收，窗口藏起来时也能马上响应（见 tray::spawn_event_pump）
         let mut tray_rx = None;
         if let Some(tray) = &tray_app {
-            tray.auto_login_status_item.set_text(format!("守护状态: {}", status));
+            tray.set_guard_status(&format!("守护状态: {}", status));
             let (tx, rx) = std::sync::mpsc::channel();
-            crate::tray::spawn_event_pump(
-                cc.egui_ctx.clone(),
-                tray.quit_item.id().clone(),
-                tray.show_item.id().clone(),
-                tx,
-            );
+            tray.spawn_event_pump(cc.egui_ctx.clone(), tx);
             tray_rx = Some(rx);
         }
 
@@ -267,6 +267,8 @@ impl MyApp {
             tray_rx,
             // 图标常驻，main 里建托盘时已经设过可见性
             tray_icon_shown: tray_icon_visible,
+            tray_menu: crate::traymenu::TrayMenu::default(),
+            tray_menu_autostart,
             is_window_visible: !start_minimized,
             start_minimized,
             parked_offscreen: start_minimized,
@@ -475,6 +477,171 @@ impl MyApp {
             });
         }
     }
+
+    /// 把主窗口叫出来（托盘左键、菜单「打开主界面」都走这里）
+    fn show_main_window(&mut self, ctx: &egui::Context) {
+        self.is_window_visible = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    /// 退出（托盘菜单「退出」、图标消失后也没别的入口）
+    fn quit_from_tray(&mut self, ctx: &egui::Context) {
+        // 先把托盘图标摘掉：下面要么 Close 正常退出，要么 600ms 后强制退出，
+        // 两条路都不会再回来了，不摘的话 Windows 上会留个点了没反应的残影
+        if let Some(tray) = &self.tray_app {
+            let _ = tray.tray_icon.set_visible(false);
+        }
+        crate::updater::cleanup_partial_downloads();
+        // 强制退出会跳过 eframe 的 save / on_exit，配置（含登录状态）先自己写一遍，
+        // 不然下次启动就没有「在线字段」，退出登录按不动
+        if let Err(e) = save_config(&self.smp_config) {
+            tracing::error!("退出前保存配置失败: {e}");
+        }
+        self.is_quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        ctx.request_repaint();
+        // Close 只是往视口里塞一个「请求关闭」，eframe 还得再跑一帧才算数；
+        // 窗口藏着时那一帧不一定来，所以起个看门狗兜底，别让用户去点窗口
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            std::process::exit(0);
+        });
+    }
+
+    /// 托盘菜单里点了一项
+    fn handle_tray_menu_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: crate::traymenu::TrayMenuAction,
+    ) {
+        use crate::traymenu::TrayMenuAction as A;
+        match action {
+            A::ShowWindow => self.show_main_window(ctx),
+            A::OpenSettings => {
+                self.current_page = Page::Settings;
+                self.show_main_window(ctx);
+            }
+            A::Quit => self.quit_from_tray(ctx),
+            A::ToggleAutoLogin => {
+                let on = !self.smp_config.auto_login;
+                self.tray_toggle(
+                    "状态守护",
+                    on,
+                    |c, v| c.auto_login = v,
+                    "状态守护开启成功",
+                    "状态守护关闭成功",
+                    "状态守护开启失败",
+                    "状态守护关闭失败",
+                );
+            }
+            A::ToggleMinimizeToTray => {
+                let on = !self.smp_config.minimize_to_tray;
+                self.tray_toggle(
+                    "最小化到托盘",
+                    on,
+                    |c, v| c.minimize_to_tray = v,
+                    "已开启最小化到托盘",
+                    "已关闭最小化到托盘",
+                    "保存设置失败",
+                    "保存设置失败",
+                );
+            }
+            A::ToggleMinimizeOnAutostart => {
+                let on = !self.smp_config.minimize_on_autostart;
+                self.tray_toggle(
+                    "自启后缩到托盘",
+                    on,
+                    |c, v| c.minimize_on_autostart = v,
+                    "开机自启将最小化到托盘",
+                    "开机自启将正常显示窗口",
+                    "保存设置失败",
+                    "保存设置失败",
+                );
+            }
+            A::ToggleNoticePopup => {
+                let on = !self.smp_config.notice_popup;
+                self.tray_toggle(
+                    "公告弹窗提醒",
+                    on,
+                    |c, v| c.notice_popup = v,
+                    "已开启公告弹窗提醒",
+                    "已关闭公告弹窗提醒，只在公告页标未读",
+                    "保存设置失败",
+                    "保存设置失败",
+                );
+            }
+            A::ToggleAutoUpdate => {
+                // 没授权的时候这个开关在菜单里是置灰的，这里再挡一道
+                if !self.settings.auto_update_unlocked() {
+                    return;
+                }
+                let on = !self.smp_config.auto_update;
+                self.tray_toggle(
+                    "自动更新",
+                    on,
+                    |c, v| c.auto_update = v,
+                    "已开启自动更新",
+                    "已关闭自动更新，之后只在发现新版本时提示",
+                    "保存设置失败",
+                    "保存设置失败",
+                );
+            }
+            A::ToggleAutostart => {
+                let on = !self.tray_menu_autostart;
+                let result = if on {
+                    crate::autostart::enable_autostart()
+                } else {
+                    crate::autostart::disable_autostart()
+                };
+                match result {
+                    Ok(_) => {
+                        self.tray_menu_autostart = on;
+                        tracing::info!("托盘菜单：开机自启已{}", if on { "开启" } else { "关闭" });
+                        self.toast_manager.push(
+                            ToastLevel::Success,
+                            if on { "已开启开机自启" } else { "已关闭开机自启" },
+                        );
+                    }
+                    Err(e) => {
+                        tracing::error!("设置开机自启失败: {e}");
+                        self.toast_manager.push(ToastLevel::Error, "设置开机自启失败");
+                    }
+                }
+                self.settings.sync_from_config(&self.smp_config);
+            }
+        }
+    }
+
+    /// 托盘菜单里改一个布尔开关：写配置 + 落盘 + 失败回滚 + toast，
+    /// 再把设置页那份本地副本对齐，免得两边显示不一样
+    fn tray_toggle(
+        &mut self,
+        name: &str,
+        on: bool,
+        set: impl Fn(&mut SmpConfig, bool),
+        on_msg: &str,
+        off_msg: &str,
+        fail_on_msg: &str,
+        fail_off_msg: &str,
+    ) {
+        set(&mut self.smp_config, on);
+        match save_config(&self.smp_config) {
+            Ok(_) => {
+                tracing::info!("托盘菜单：{}已{}", name, if on { "开启" } else { "关闭" });
+                self.toast_manager
+                    .push(ToastLevel::Success, if on { on_msg } else { off_msg });
+            }
+            Err(e) => {
+                set(&mut self.smp_config, !on);
+                tracing::error!("{name}保存失败: {e}");
+                self.toast_manager
+                    .push(ToastLevel::Error, if on { fail_on_msg } else { fail_off_msg });
+            }
+        }
+        self.settings.sync_from_config(&self.smp_config);
+    }
 }
 
 impl eframe::App for MyApp {
@@ -495,7 +662,7 @@ impl eframe::App for MyApp {
         if self.smp_config.auto_login != self.last_auto_login {
             let status = if self.smp_config.auto_login { "开启" } else { "关闭" };
             if let Some(tray) = &self.tray_app {
-                tray.auto_login_status_item.set_text(format!("守护状态: {}", status));
+                tray.set_guard_status(&format!("守护状态: {}", status));
             }
             self.last_auto_login = self.smp_config.auto_login;
         }
@@ -831,34 +998,45 @@ impl eframe::App for MyApp {
         for cmd in tray_cmds {
             match cmd {
                 crate::tray::TrayCmd::Quit => {
-                    // 先把托盘图标摘掉：下面要么 Close 正常退出，要么 600ms 后强制退出，
-                    // 两条路都不会再回来了，不摘的话 Windows 上会留个点了没反应的残影
-                    if let Some(tray) = &self.tray_app {
-                        let _ = tray.tray_icon.set_visible(false);
-                    }
-                    crate::updater::cleanup_partial_downloads();
-                    // 强制退出会跳过 eframe 的 save / on_exit，配置（含登录状态）先自己写一遍，
-                    // 不然下次启动就没有「在线字段」，退出登录按不动
-                    if let Err(e) = save_config(&self.smp_config) {
-                        tracing::error!("退出前保存配置失败: {e}");
-                    }
-                    self.is_quitting = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    ctx.request_repaint();
-                    // Close 只是往视口里塞一个「请求关闭」，eframe 还得再跑一帧才算数；
-                    // 窗口藏着时那一帧不一定来，所以起个看门狗兜底，别让用户去点窗口
-                    std::thread::spawn(|| {
-                        std::thread::sleep(Duration::from_millis(600));
-                        std::process::exit(0);
-                    });
+                    self.tray_menu.close();
+                    self.quit_from_tray(ctx);
                 }
                 crate::tray::TrayCmd::Show | crate::tray::TrayCmd::IconClick => {
-                    self.is_window_visible = true;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    // 菜单还开着的时候点了图标就直接收起来，别两个浮层叠着
+                    self.tray_menu.close();
+                    self.show_main_window(ctx);
+                }
+                // 右键：在鼠标位置弹自绘菜单。锚点要换算成 points，
+                // 顺带把「开机时自动打开」的注册表状态读一遍给菜单用
+                crate::tray::TrayCmd::Menu { x, y } => {
+                    let ppp = ctx.pixels_per_point();
+                    self.tray_menu_autostart =
+                        crate::autostart::is_autostart_enabled().unwrap_or(false);
+                    let anchor = egui::pos2(x / ppp, y / ppp);
+                    self.tray_menu.open_at(anchor);
+                    ctx.request_repaint();
                 }
             }
+        }
+
+        // 托盘右键菜单：自己画的浮层（#36）。它是 immediate viewport，
+        // 开着的时候必须每帧调一次，不调 egui 就当窗口关掉了
+        if self.tray_menu.is_open() {
+            let model = crate::traymenu::TrayMenuModel {
+                auto_login: self.smp_config.auto_login,
+                minimize_to_tray: self.smp_config.minimize_to_tray,
+                minimize_on_autostart: self.smp_config.minimize_on_autostart,
+                autostart: self.tray_menu_autostart,
+                auto_update: self.smp_config.auto_update,
+                // 自动更新只有 Windows 有发布包，也只有 L3-Owner 授权能改
+                auto_update_locked: !self.settings.auto_update_unlocked(),
+                notice_popup: self.smp_config.notice_popup,
+            };
+            if let Some(action) = self.tray_menu.show(ctx, &model) {
+                self.handle_tray_menu_action(ctx, action);
+            }
+            // 鼠标悬停要跟手，别等那 100ms 的常规重绘
+            ctx.request_repaint_after(Duration::from_millis(16));
         }
 
         // 保证 100ms 左右有一帧重绘，让界面保持流畅

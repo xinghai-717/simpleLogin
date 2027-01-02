@@ -1,9 +1,10 @@
 use eframe::egui;
 use image::GenericImageView;
-use tray_icon::{
-    menu::{Menu, MenuItem, MenuEvent},
-    MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+/// Windows 上用自绘菜单（#36），只有其它平台才挂原生菜单
+#[cfg(not(windows))]
+use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 
 #[cfg(target_os = "linux")]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -74,6 +75,8 @@ fn load_icon() -> Result<tray_icon::Icon, Box<dyn std::error::Error>> {
     )?)
 }
 
+/// 托盘对象本身保存着图标句柄；原生菜单项只在非 Windows 平台存在
+#[cfg(not(windows))]
 pub struct TrayApp {
     pub tray_icon: TrayIcon,
     pub quit_item: MenuItem,
@@ -81,6 +84,12 @@ pub struct TrayApp {
     pub show_item: MenuItem,
 }
 
+#[cfg(windows)]
+pub struct TrayApp {
+    pub tray_icon: TrayIcon,
+}
+
+#[cfg(not(windows))]
 impl TrayApp {
     pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
         ensure_gtk_ready();
@@ -107,6 +116,109 @@ impl TrayApp {
             show_item,
         })
     }
+
+    /// 原生菜单里「守护状态」那行的文字。
+    /// Windows 的自绘菜单每帧现读配置，用不到这个
+    pub fn set_guard_status(&self, text: &str) {
+        self.auto_login_status_item.set_text(text);
+    }
+
+    pub fn spawn_event_pump(&self, ctx: egui::Context, tx: std::sync::mpsc::Sender<TrayCmd>) {
+        let quit_id = self.quit_item.id().clone();
+        let show_id = self.show_item.id().clone();
+
+        let menu_ctx = ctx.clone();
+        let menu_tx = tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("tray-menu".into())
+            .spawn(move || {
+                while let Ok(event) = MenuEvent::receiver().recv() {
+                    let cmd = if event.id == quit_id {
+                        TrayCmd::Quit
+                    } else if event.id == show_id {
+                        TrayCmd::Show
+                    } else {
+                        continue;
+                    };
+                    if menu_tx.send(cmd).is_err() {
+                        return;
+                    }
+                    menu_ctx.request_repaint();
+                }
+            });
+
+        let _ = std::thread::Builder::new()
+            .name("tray-icon".into())
+            .spawn(move || {
+                while let Ok(event) = TrayIconEvent::receiver().recv() {
+                    // 左键点击托盘图标唤出主窗口。左键同时也会弹菜单，
+                    // 「显示主界面」会再发一次显示请求，所以这里只能打开不能切换
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        if tx.send(TrayCmd::IconClick).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            });
+    }
+}
+
+#[cfg(windows)]
+impl TrayApp {
+    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        ensure_gtk_ready();
+        let icon = load_icon()?;
+
+        // 故意不挂原生菜单：右键弹的是 `traymenu` 自绘的浮层（#36）。
+        // 没有菜单时 tray-icon 也不会去弹系统菜单，右键事件照样发得出来
+        let tray_icon = TrayIconBuilder::new()
+            .with_tooltip("SimpleLogin")
+            .with_icon(icon)
+            .build()?;
+
+        Ok(Self { tray_icon })
+    }
+
+    /// 自绘菜单每帧现读配置，不需要写菜单项
+    pub fn set_guard_status(&self, _text: &str) {}
+
+    pub fn spawn_event_pump(&self, ctx: egui::Context, tx: std::sync::mpsc::Sender<TrayCmd>) {
+        let _ = std::thread::Builder::new()
+            .name("tray-icon".into())
+            .spawn(move || {
+                while let Ok(event) = TrayIconEvent::receiver().recv() {
+                    let cmd = match event {
+                        // 左键：唤出主窗口
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } => TrayCmd::IconClick,
+                        // 右键：在鼠标位置弹自绘菜单（position 是物理像素）
+                        TrayIconEvent::Click {
+                            button: MouseButton::Right,
+                            button_state: MouseButtonState::Up,
+                            position,
+                            ..
+                        } => TrayCmd::Menu {
+                            x: position.x as f32,
+                            y: position.y as f32,
+                        },
+                        _ => continue,
+                    };
+                    if tx.send(cmd).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+    }
 }
 
 /// 托盘传来的指令。托盘图标 / 菜单都是 Rc+RefCell 的非 Send 对象，
@@ -119,56 +231,6 @@ pub enum TrayCmd {
     Quit,
     /// 左键点了托盘图标
     IconClick,
-}
-
-/// 托盘事件泵。
-/// 窗口藏起来之后 eframe 只调 `logic` 不画帧，`LogicOutput` 里又不带重绘请求，
-/// 所以「每 200ms 醒一次」在隐藏状态等于没有：muda 塞进通道的事件一直躺着，
-/// 要等用户戳一下窗口（winit 事件把循环叫醒）才被取走，表现就是「点退出不退出」。
-/// 这里用后台线程阻塞等通道，事件一到就丢进 mpsc 并 request_repaint，把主循环叫醒。
-pub fn spawn_event_pump(
-    ctx: egui::Context,
-    quit_id: tray_icon::menu::MenuId,
-    show_id: tray_icon::menu::MenuId,
-    tx: std::sync::mpsc::Sender<TrayCmd>,
-) {
-    let menu_ctx = ctx.clone();
-    let menu_tx = tx.clone();
-    let _ = std::thread::Builder::new()
-        .name("tray-menu".into())
-        .spawn(move || {
-            while let Ok(event) = MenuEvent::receiver().recv() {
-                let cmd = if event.id == quit_id {
-                    TrayCmd::Quit
-                } else if event.id == show_id {
-                    TrayCmd::Show
-                } else {
-                    continue;
-                };
-                if menu_tx.send(cmd).is_err() {
-                    return;
-                }
-                menu_ctx.request_repaint();
-            }
-        });
-
-    let _ = std::thread::Builder::new()
-        .name("tray-icon".into())
-        .spawn(move || {
-            while let Ok(event) = TrayIconEvent::receiver().recv() {
-                // 左键点击托盘图标唤出主窗口。左键同时也会弹菜单，
-                // 「显示主界面」会再发一次显示请求，所以这里只能打开不能切换
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
-                    if tx.send(TrayCmd::IconClick).is_err() {
-                        return;
-                    }
-                    ctx.request_repaint();
-                }
-            }
-        });
+    /// 右键点了托盘图标：在屏幕坐标 (x, y)（物理像素）弹自绘菜单
+    Menu { x: f32, y: f32 },
 }

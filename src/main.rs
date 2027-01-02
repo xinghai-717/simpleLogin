@@ -9,6 +9,7 @@ mod admin;
 mod updater;
 mod download;
 mod tray;
+mod traymenu;
 mod autostart;
 mod auto_login_manager;
 mod update_manager;
