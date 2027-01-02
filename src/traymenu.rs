@@ -563,6 +563,35 @@ mod win32 {
     unsafe extern "system" {
         fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn SetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void, redraw: i32) -> i32;
+        fn IsWindowVisible(hwnd: *mut c_void) -> i32;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+    }
+
+    const SW_HIDE: i32 = 0;
+
+    /// 直接从系统层面把主窗口按下去（绕开 egui 那套 Visible 命令和它的状态）。
+    ///
+    /// 托盘菜单弹出时主窗口偶尔会被 Windows 顶出来一下，egui 侧看不到这个变化
+    /// （`viewport().visible()` 一直是 false），所以直接问系统、直接在系统层面收起来。
+    /// 返回 true 表示这一帧确实被迫收起了一次。
+    pub fn hide_main_window() -> bool {
+        let title: Vec<u16> = format!("{}\0", crate::build_info::window_title())
+            .encode_utf16()
+            .collect();
+        // SAFETY: 标题是本进程自己的窗口标题，NUL 结尾，只读
+        let hwnd = unsafe { FindWindowW(core::ptr::null(), title.as_ptr()) };
+        if hwnd.is_null() {
+            return false;
+        }
+        // SAFETY: hwnd 是刚查到的本进程窗口句柄
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return false;
+        }
+        // SAFETY: SW_HIDE 是最普通的隐藏命令
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        true
     }
 
     #[link(name = "gdi32")]
@@ -637,3 +666,7 @@ mod win32 {
         (ok != 0).then_some((point.x as f32, point.y as f32))
     }
 }
+
+/// 给 app 用的薄封装：系统层面把主窗口收起来
+#[cfg(windows)]
+pub use win32::hide_main_window as win32_hide_main_window;
