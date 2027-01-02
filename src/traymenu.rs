@@ -114,6 +114,8 @@ pub struct TrayMenu {
     /// 上一帧鼠标键是不是按下的，用来抓「刚按下」这一下（只有 Windows 用得上）
     #[cfg_attr(not(windows), allow(dead_code))]
     button_down: bool,
+    /// 这次打开之后跑了几帧（用来只在前几帧打窗口快照）
+    frames_open: u8,
 }
 
 impl Default for TrayMenu {
@@ -131,6 +133,7 @@ impl Default for TrayMenu {
             anchor: egui::Pos2::ZERO,
             ticker: None,
             button_down: false,
+            frames_open: 0,
         }
     }
 }
@@ -145,6 +148,7 @@ impl TrayMenu {
         self.open = true;
         self.anchor = anchor;
         self.button_down = false;
+        self.frames_open = 0;
         if let Ok(mut shared) = self.shared.lock() {
             shared.open = true;
             shared.focused_once = false;
@@ -218,6 +222,16 @@ impl TrayMenu {
         }
 
         self.start_ticker(ctx);
+
+        // 刚打开的头几帧把本进程所有顶层窗口摊一遍：万一还有东西闪出来，
+        // 日志里能直接看到是哪个窗口（类名 / 标题 / 可见性 / 位置尺寸）
+        #[cfg(windows)]
+        if self.frames_open <= 4 {
+            self.frames_open = self.frames_open.saturating_add(1);
+            for line in win32::window_snapshot() {
+                tracing::info!("托盘菜单第 {} 帧 窗口快照: {line}", self.frames_open);
+            }
+        }
 
         let card_h = rows_height(model);
         let win_size = egui::vec2(CARD_W, card_h);
@@ -592,6 +606,83 @@ mod win32 {
             let _ = ShowWindow(hwnd, SW_HIDE);
         }
         true
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumWindows(
+            cb: Option<unsafe extern "system" fn(*mut c_void, isize) -> i32>,
+            lparam: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+        fn GetWindowTextW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
+        fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcessId() -> u32;
+    }
+
+    static SNAPSHOT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    /// 本进程所有顶层窗口一句话描述，排查「弹出来一个不知道是什么的窗」用
+    pub fn window_snapshot() -> Vec<String> {
+        if let Ok(mut buf) = SNAPSHOT.lock() {
+            buf.clear();
+        }
+        // SAFETY: 回调只往 static 里塞字符串，lparam 没用
+        unsafe {
+            let _ = EnumWindows(Some(snapshot_one), 0);
+        }
+        SNAPSHOT
+            .lock()
+            .map(|buf| buf.clone())
+            .unwrap_or_default()
+    }
+
+    unsafe extern "system" fn snapshot_one(hwnd: *mut c_void, _lparam: isize) -> i32 {
+        let mut pid: u32 = 0;
+        // SAFETY: hwnd 由系统给，pid 是本栈变量
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        // SAFETY: 只取本进程号
+        if pid != unsafe { GetCurrentProcessId() } {
+            return 1;
+        }
+
+        let mut title = [0u16; 256];
+        // SAFETY: 缓冲区 256 个 u16，长度对得上
+        let n = unsafe { GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32) };
+        let title = String::from_utf16_lossy(&title[..n.clamp(0, title.len() as i32) as usize]);
+
+        let mut class = [0u16; 256];
+        // SAFETY: 同上
+        let m = unsafe { GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32) };
+        let class = String::from_utf16_lossy(&class[..m.clamp(0, class.len() as i32) as usize]);
+
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: rect 是本栈上的 4 个 i32
+        let _ = unsafe { GetWindowRect(hwnd, &mut rect) };
+        // SAFETY: hwnd 有效
+        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+
+        let line = format!(
+            "class={class:?} title={title:?} visible={visible} {}x{}@({},{})",
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            rect.left,
+            rect.top
+        );
+        if let Ok(mut buf) = SNAPSHOT.lock() {
+            buf.push(line);
+        }
+        1
     }
 
     #[link(name = "gdi32")]
