@@ -27,8 +27,10 @@
 //! ## 其他踩过的坑
 //!
 //! - 窗口先以「隐藏」建出来，画完第一帧才 `Visible(true)`，否则会先闪一个没内容的空窗；
-//! - 卡片外面留一圈 `SHADOW` 画自绘阴影，圆角不再被窗口边界裁成直角，
-//!   也顺手把「窗口边缘一圈半透明」那块盖成有意的投影；
+//! - 窗口跟卡片一样大，不留投影（用户不要），圆角靠透明合成裁出来；
+//! - 透明窗口在建出来、内容还没画的那一瞬间会露一下没合成好的底，
+//!   所以第一帧先按 2x2 建窗，画完再撑到实际大小；
+//! - 无边框窗口那圈系统投影是按窗口矩形画的，会把圆角切成方角，用 DWM 关掉；
 //! - 焦点丢失不一定触发（点桌面时系统未必把焦点给你），所以另用 Win32 轮询鼠标键兜底。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,8 +43,9 @@ use crate::theme::gh;
 
 /// 卡片宽度（points）
 const CARD_W: f32 = 226.0;
-/// 卡片外留的阴影空间
-const SHADOW: f32 = 10.0;
+/// 首帧先建一个这个尺寸的窗口：内容还没画出来之前，透明窗口在 Windows 上
+/// 会先露一下没合成好的底（有时还带着系统投影），露一个 2x2 的点比露一整块强
+const COLD_SIZE: f32 = 2.0;
 /// 顶栏行高
 const HEADER: f32 = 30.0;
 /// 一级项行高
@@ -91,6 +94,8 @@ struct Shared {
     open: bool,
     /// 拿到过一次焦点之后，失焦就当点了外面
     focused_once: bool,
+    /// 内容画出来过没有：没画之前窗口保持 COLD_SIZE，画完再撑到实际大小
+    painted: bool,
     /// 点中的动作，等主循环来取
     action: Option<TrayMenuAction>,
 }
@@ -116,6 +121,7 @@ impl Default for TrayMenu {
                 model: TrayMenuModel::default(),
                 open: false,
                 focused_once: false,
+                painted: false,
                 action: None,
             })),
             open: false,
@@ -139,6 +145,7 @@ impl TrayMenu {
         if let Ok(mut shared) = self.shared.lock() {
             shared.open = true;
             shared.focused_once = false;
+            shared.painted = false;
             shared.action = None;
         }
     }
@@ -189,12 +196,12 @@ impl TrayMenu {
         }
 
         // 先把子窗口那边攒下的状态取过来
-        let (open, action) = match self.shared.lock() {
+        let (open, action, painted) = match self.shared.lock() {
             Ok(mut shared) => {
                 shared.model = *model;
-                (shared.open, shared.action.take())
+                (shared.open, shared.action.take(), shared.painted)
             }
-            Err(_) => (false, None),
+            Err(_) => (false, None, false),
         };
 
         if let Some(action) = action {
@@ -210,7 +217,12 @@ impl TrayMenu {
         self.start_ticker(ctx);
 
         let card_h = rows_height(model);
-        let win_size = egui::vec2(CARD_W + SHADOW * 2.0, card_h + SHADOW * 2.0);
+        // 冷启动那一帧先要个 2x2 的小窗，等它画完再撑开
+        let win_size = if painted {
+            egui::vec2(CARD_W, card_h)
+        } else {
+            egui::vec2(COLD_SIZE, COLD_SIZE)
+        };
 
         // 卡片底边贴着鼠标（托盘在屏幕底部），顶到屏幕上沿就翻到鼠标下方
         let mut card = egui::pos2(self.anchor.x - ROW_PAD, self.anchor.y - card_h);
@@ -234,8 +246,7 @@ impl TrayMenu {
                 let inside = win32::cursor_pos().is_some_and(|(cx, cy)| {
                     let ppp = ctx.pixels_per_point();
                     let window =
-                        egui::Rect::from_min_size(egui::pos2(card.x - SHADOW, card.y - SHADOW), win_size)
-                            .expand(2.0);
+                        egui::Rect::from_min_size(card, egui::vec2(CARD_W, card_h)).expand(2.0);
                     window.contains(egui::pos2(cx / ppp, cy / ppp))
                 });
                 if !inside {
@@ -260,7 +271,7 @@ impl TrayMenu {
             // 建的时候藏着就永远等不到第一次绘制（窗口是透明的，没画之前也看不出东西）
             .with_visible(true)
             .with_inner_size([win_size.x, win_size.y])
-            .with_position(egui::pos2(card.x - SHADOW, card.y - SHADOW));
+            .with_position(egui::pos2(card.x, card.y));
 
         let shared = self.shared.clone();
         ctx.show_viewport_deferred(viewport_id(), builder, move |ui, class| {
@@ -310,20 +321,19 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
 
     let model = s.model;
     let palette = gh::colors(ui.ctx());
-    let window = ui.max_rect();
-    let card = window.shrink(SHADOW);
+    let card = ui.max_rect();
     let painter = ui.painter().clone();
 
-    // 自绘投影：由外到内一层层加深，最后盖卡片。窗口是透明的，所以这圈能用
-    const STEPS: usize = 6;
-    for step in 0..STEPS {
-        let grow = SHADOW * (STEPS - step) as f32 / STEPS as f32;
-        let alpha = (16.0 * (step + 1) as f32 / STEPS as f32) as u8;
-        painter.rect_filled(
-            card.expand(grow),
-            egui::CornerRadius::same(CORNER),
-            egui::Color32::from_black_alpha(alpha),
-        );
+    // 第一帧：内容已经进来了，把窗口从 2x2 撑开，并且关掉系统那圈方形投影
+    if !s.painted {
+        s.painted = true;
+        #[cfg(windows)]
+        win32::kill_system_shadow();
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
+            egui::vec2(CARD_W, rows_height(&model)),
+        ));
+        // 撑开之后要再画一遍，不然留着一帧被拉伸过的 2x2 内容
+        ui.ctx().request_repaint();
     }
 
     // 卡片底 + 1px 描边
@@ -515,6 +525,8 @@ fn paint_chevron(painter: &egui::Painter, center: egui::Pos2, color: egui::Color
 /// 点菜单外面关不掉时的兜底：直接问系统鼠标键有没有按下、光标在哪
 #[cfg(windows)]
 mod win32 {
+    use core::ffi::c_void;
+
     #[repr(C)]
     struct Point {
         x: i32,
@@ -525,6 +537,17 @@ mod win32 {
     unsafe extern "system" {
         fn GetCursorPos(point: *mut Point) -> i32;
         fn GetAsyncKeyState(vkey: i32) -> i16;
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
+    }
+
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut c_void,
+            attr: u32,
+            value: *const c_void,
+            size: u32,
+        ) -> i32;
     }
 
     const VK_LBUTTON: i32 = 0x01;
@@ -535,6 +558,32 @@ mod win32 {
     pub fn button_down() -> bool {
         let pressed = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16) & 0x8000 != 0 };
         pressed(VK_LBUTTON) || pressed(VK_RBUTTON) || pressed(VK_MBUTTON)
+    }
+
+    /// 关掉系统给无边框窗口画的那圈投影。
+    ///
+    /// 那圈影子是按窗口矩形（方形）画的，而我们只把卡片画成圆角，
+    /// 四个角上就会露出一圈方形阴影像「圆角没生效」。
+    pub fn kill_system_shadow() {
+        const DWMWA_NCRENDERING_POLICY: u32 = 2;
+        const DWMNCRP_DISABLED: i32 = 1;
+
+        let title: Vec<u16> = "SimpleLogin 菜单\0".encode_utf16().collect();
+        // SAFETY: 标题是本进程自己设的 NUL 结尾宽字符串，只查自己的窗口
+        let hwnd = unsafe { FindWindowW(core::ptr::null(), title.as_ptr()) };
+        if hwnd.is_null() {
+            return;
+        }
+        let value = DWMNCRP_DISABLED;
+        // SAFETY: 传的是 4 字节的 i32 指针，长度也对得上
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_NCRENDERING_POLICY,
+                core::ptr::addr_of!(value).cast(),
+                4,
+            );
+        }
     }
 
     /// 光标屏幕坐标（物理像素）
