@@ -29,6 +29,18 @@ mod imp {
         fn GetClassNameW(hwnd: *mut c_void, buf: *mut u16, max: i32) -> i32;
         fn GetWindowRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn GetParent(hwnd: *mut c_void) -> *mut c_void;
+        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            insert_after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
+        fn SetWindowLongW(hwnd: *mut c_void, index: i32, value: i32) -> i32;
         fn SetWinEventHook(
             event_min: u32,
             event_max: u32,
@@ -43,23 +55,6 @@ mod imp {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetCurrentProcessId() -> u32;
-    }
-        fn ShowWindow(hwnd: *mut c_void, cmd: i32) -> i32;
-        fn SetWindowPos(
-            hwnd: *mut c_void,
-            insert_after: *mut c_void,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            flags: u32,
-        ) -> i32;
-        fn GetWindowLongW(hwnd: *mut c_void, index: i32) -> i32;
-        fn SetWindowLongW(hwnd: *mut c_void, index: i32, value: i32) -> i32;
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
         fn GetConsoleWindow() -> *mut c_void;
         fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
     }
