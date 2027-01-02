@@ -1066,16 +1066,19 @@ impl eframe::App for MyApp {
         }
 
         // 托盘右键菜单：自己画的浮层（#36）。它是 deferred viewport，
-        // 开着的时候必须每帧注册一次，不注册 egui 就把那个窗口回收掉
-        if self.tray_menu.is_open() {
+        // 而且窗口是常驻的（平时摆在屏幕外预画好卡片内容），所以每一帧都要注册一次，
+        // 不注册 egui 就把那个窗口回收掉，下次右键又得从头建窗口
+        {
             let model = crate::traymenu::TrayMenuModel {
                 auto_login: self.smp_config.auto_login,
             };
             if let Some(action) = self.tray_menu.show(ctx, &model) {
                 self.handle_tray_menu_action(ctx, action);
             }
-            // 鼠标悬停要跟手，别等那 100ms 的常规重绘
-            ctx.request_repaint_after(Duration::from_millis(16));
+            if self.tray_menu.is_open() {
+                // 鼠标悬停要跟手，别等那 100ms 的常规重绘
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
         }
 
         // 保证 100ms 左右有一帧重绘，让界面保持流畅

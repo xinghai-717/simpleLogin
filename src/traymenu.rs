@@ -46,12 +46,6 @@ const CARD_W: f32 = 226.0;
 /// 这样「窗口已创建但还没画过」的那一瞬间永远不会被看到
 /// （右键时偶然一闪的大空窗就是它）。
 const OFFSCREEN: f32 = -16000.0;
-/// 在屏幕外画满几帧才把窗口挪到鼠标旁边。
-///
-/// 一帧不够：窗口是新建的第二块 GL 窗口（透明、图层化），创建时被系统按
-/// CW_USEDEFAULT 摆了默认大小，交换链第一次 present 有时会晚一两帧才真正落地，
-/// 挪得太早就会看见"只有一个框、没内容的空窗"。3 帧 ≈ 50ms，肉眼无感。
-const PAINT_BEFORE_MOVE: u8 = 3;
 /// 顶栏行高
 const HEADER: f32 = 30.0;
 /// 一级项行高
@@ -100,9 +94,11 @@ struct Shared {
     open: bool,
     /// 拿到过一次焦点之后，失焦就当点了外面
     focused_once: bool,
-    /// 在屏幕外画满几帧了：没画够之前窗口留在屏幕外，画够了才挪到位
-    painted: u8,
-    /// 卡片该出现在哪（points）。窗口建在屏幕外，画完第一帧照这个值挪过来
+    /// 圆角外形设过没有（SetWindowRgn 只要设一次）
+    corner_done: bool,
+    /// 这一次打开之后窗口挪到鼠标旁边了没有
+    moved: bool,
+    /// 卡片该出现在哪（points）。窗口一直建在屏幕外，打开时照这个值挪过来
     pos: egui::Pos2,
     /// 点中的动作，等主循环来取
     action: Option<TrayMenuAction>,
@@ -129,7 +125,8 @@ impl Default for TrayMenu {
                 model: TrayMenuModel::default(),
                 open: false,
                 focused_once: false,
-                painted: 0,
+                corner_done: false,
+                moved: false,
                 pos: egui::Pos2::ZERO,
                 action: None,
             })),
@@ -154,22 +151,27 @@ impl TrayMenu {
         if let Ok(mut shared) = self.shared.lock() {
             shared.open = true;
             shared.focused_once = false;
-            shared.painted = 0;
+            shared.moved = false;
             shared.action = None;
         }
     }
 
-    /// 收尾：让菜单窗口马上消失，并且这一帧起不再注册 viewport（那边会被 eframe 回收）
+    /// 收尾：把菜单窗口挪回屏幕外（窗口本身留着，viewport 照旧每帧注册）
     pub fn close(&mut self, ctx: &egui::Context) {
         self.open = false;
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.open = false;
-        }
         if let Some(flag) = self.ticker.take() {
             flag.store(false, Ordering::Relaxed);
         }
-        // 先藏起来再走回收流程，否则窗口会多活一帧、留一层残影
-        ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(false));
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.open = false;
+            shared.moved = false;
+        }
+        // 窗口不销毁、也不隐藏，只挪回屏幕外：下次右键直接挪过来就是画好的菜单，
+        // 不用再等一个新窗口从零开始建 GL 交换链（那一步正是偶尔闪一下的来源）
+        ctx.send_viewport_cmd_to(
+            viewport_id(),
+            egui::ViewportCommand::OuterPosition(egui::pos2(OFFSCREEN, OFFSCREEN)),
+        );
         ctx.request_repaint();
     }
 
@@ -198,32 +200,33 @@ impl TrayMenu {
         }
     }
 
-    /// 每帧调一次（在主循环 logic 里），菜单开着就注册/刷新那个窗口；返回这一帧该执行的动作
+    /// 每帧调一次（在主循环 logic 里，菜单没开也要调）。
+    ///
+    /// 窗口是这个进程里常驻的一扇：平时摆在屏幕外、里面始终预画着完整的菜单卡片，
+    /// 右键时只把它挪到鼠标旁边。这样右键那一下不需要新建窗口、不需要等 GL 交换链
+    /// 从零开始（新建窗口的首帧正是"偶尔闪一下"的来源），菜单也是立刻出现的。
     pub fn show(&mut self, ctx: &egui::Context, model: &TrayMenuModel) -> Option<TrayMenuAction> {
-        if !self.open {
-            return None;
-        }
-
-        // 先把子窗口那边攒下的状态取过来
-        let (open, action, painted) = match self.shared.lock() {
+        // 模型每帧都同步：窗口里预画的卡片要跟着状态走，右键时才是最新内容
+        let (open, action) = match self.shared.lock() {
             Ok(mut shared) => {
                 shared.model = *model;
-                (shared.open, shared.action.take(), shared.painted)
+                (shared.open, shared.action.take())
             }
-            Err(_) => (false, None, 0),
+            Err(_) => (false, None),
         };
 
         if let Some(action) = action {
             self.close(ctx);
             return Some(action);
         }
-        if !open {
-            // 子窗口判定该关了（点外面 / Esc / 焦点丢了）
+        if !open && self.open {
+            // 子窗口判定该关了（点外面 / Esc / 焦点丢了 / 点中某项）
             self.close(ctx);
-            return None;
         }
 
-        self.start_ticker(ctx);
+        if self.open {
+            self.start_ticker(ctx);
+        }
 
         let card_h = rows_height(model);
         let win_size = egui::vec2(CARD_W, card_h);
@@ -245,56 +248,55 @@ impl TrayMenu {
         // 所以这里直接问 Win32 鼠标键，刚按下且光标不在窗口矩形内就关
         #[cfg(windows)]
         {
-            let down = win32::button_down();
-            if down && !self.button_down {
-                let inside = win32::cursor_pos().is_some_and(|(cx, cy)| {
-                    let ppp = ctx.pixels_per_point();
-                    let window =
-                        egui::Rect::from_min_size(card, egui::vec2(CARD_W, card_h)).expand(2.0);
-                    window.contains(egui::pos2(cx / ppp, cy / ppp))
-                });
-                if !inside {
-                    self.button_down = down;
-                    self.close(ctx);
-                    return None;
+            if self.open {
+                let down = win32::button_down();
+                if down && !self.button_down {
+                    let inside = win32::cursor_pos().is_some_and(|(cx, cy)| {
+                        let ppp = ctx.pixels_per_point();
+                        let window =
+                            egui::Rect::from_min_size(card, egui::vec2(CARD_W, card_h)).expand(2.0);
+                        window.contains(egui::pos2(cx / ppp, cy / ppp))
+                    });
+                    if !inside {
+                        self.button_down = down;
+                        self.close(ctx);
+                        return None;
+                    }
                 }
+                self.button_down = down;
             }
-            self.button_down = down;
         }
 
+        if self.open {
+            if let Ok(mut shared) = self.shared.lock() {
+                shared.pos = card;
+            }
+        }
+
+        // 建成什么样，以后都不变：位置固定建在屏幕外（要挪由 ViewportCommand 挪），
+        // 圆角由 SetWindowRgn 裁外形，不透明（GL 交换链在 Windows 上没有 alpha）
         let builder = egui::ViewportBuilder::default()
             .with_title("SimpleLogin 菜单")
             .with_decorations(false)
             .with_resizable(false)
-            // 不透明的：GL 交换链在 Windows 上本来就没有 alpha 通道，
-            // 透明只换来了"分层窗口"这条 DWM 合成路径——图层内容还没落地时，
-            // 分层窗口会按整个矩形露一下（看上去就是一个大空窗）。圆角已经由
-            // SetWindowRgn 直接把窗口外形裁掉了，不需要逐像素透明
             .with_always_on_top()
             // 托盘菜单不该在任务栏留条目
             .with_taskbar(false)
-            .with_active(true)
-            // 必须一建出来就 visible：deferred 子窗口自己那个 pass 只在「可见」时才跑，
-            // 建的时候藏着就永远等不到第一次绘制（窗口是透明的，没画之前也看不出东西）
+            // 建的时候不抢焦点（平时是摆在屏幕外待命的），要焦点由命令来要
+            .with_active(false)
+            // 必须建出来就 visible：deferred 子窗口自己那个 pass 只在「可见」时才跑，
+            // 建的时候藏着就永远等不到绘制
             .with_visible(true)
             .with_inner_size([win_size.x, win_size.y])
-            // 没画过就先摆屏幕外，画完下一帧再挪到位（挪的时候窗口里已经有内容了）
-            .with_position(if painted >= PAINT_BEFORE_MOVE {
-                egui::pos2(card.x, card.y)
-            } else {
-                egui::pos2(OFFSCREEN, OFFSCREEN)
-            });
-
-        if let Ok(mut shared) = self.shared.lock() {
-            shared.pos = card;
-        }
+            .with_position(egui::pos2(OFFSCREEN, OFFSCREEN));
 
         let shared = self.shared.clone();
         ctx.show_viewport_deferred(viewport_id(), builder, move |ui, class| {
             draw(ui, class, &shared);
         });
-        // 子窗口刚建出来那一下不一定有 RedrawRequested，主动排一次
-        ctx.request_repaint_of(viewport_id());
+        if self.open {
+            ctx.request_repaint_of(viewport_id());
+        }
 
         None
     }
@@ -313,50 +315,59 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     let Ok(mut s) = shared.lock() else {
         return;
     };
-    if !s.open {
-        return;
-    }
+    let open = s.open;
 
-    match ui.input(|i| i.viewport().focused) {
-        Some(true) => s.focused_once = true,
-        // 拿到过焦点又丢了，就当用户点了菜单外面
-        Some(false) if s.focused_once => {
+    if open {
+        match ui.input(|i| i.viewport().focused) {
+            Some(true) => s.focused_once = true,
+            // 拿到过焦点又丢了，就当用户点了菜单外面
+            Some(false) if s.focused_once => {
+                s.open = false;
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                return;
+            }
+            _ => {}
+        }
+        if ui.input(|i| i.viewport().close_requested())
+            || ui.input(|i| i.key_pressed(egui::Key::Escape))
+        {
             s.open = false;
             ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             return;
         }
-        _ => {}
-    }
-    if ui.input(|i| i.viewport().close_requested())
-        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-    {
-        s.open = false;
-        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-        return;
     }
 
     let model = s.model;
     let palette = gh::colors(ui.ctx());
+    // 窗口内尺寸跟当前行高对不上时对齐一次（版本号/状态文字变长都可能撑高）
+    let want = egui::vec2(CARD_W, rows_height(&model));
+    if (ui.max_rect().size() - want).abs().max_elem() > 1.0 {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+        // 尺寸变了圆角外形要重设
+        s.corner_done = false;
+    }
+
     // 往外扩 1px：窗口内尺寸取整后可能比画出来的卡片多半个像素，
-    // 留一条缝就会露出清屏色（透明就没事，没 alpha 时就是一条黑线）
+    // 留一条缝就会露出清屏色（没 alpha 时那条缝就是黑的）
     let card = ui.max_rect().expand(1.0);
     let painter = ui.painter().clone();
 
-    // 头一帧：把窗口外形按圆角裁一下（窗口这时还在屏幕外）
-    let drawn = s.painted;
-    if drawn == 0 {
+    // 圆角外形设一次就够
+    if !s.corner_done {
+        s.corner_done = true;
         #[cfg(windows)]
         win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
     }
-    // 在屏幕外攒够 PAINT_BEFORE_MOVE 帧再挪：挪过去的时候交换链里已经有画好的内容，
-    // 所以看不到空白一闪
-    if drawn < PAINT_BEFORE_MOVE {
-        s.painted = drawn + 1;
-    }
-    if drawn + 1 == PAINT_BEFORE_MOVE {
+
+    // 打开的这一帧：窗口里本来就画着完整的菜单（平时在屏幕外也是这么画的），
+    // 所以只需要把它挪到鼠标旁边、要一下焦点，中间没有任何"先亮一个空框"的窗口期
+    if open && !s.moved {
+        s.moved = true;
         tracing::info!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::OuterPosition(s.pos));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
 
@@ -409,8 +420,9 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
             }
             RowKind::Item(item) => {
                 let id = ui.id().with(("tray-item", item.label.as_str()));
-                let resp = ui.interact(row_rect, id, egui::Sense::click());
-                if resp.hovered() {
+                // 关着的时候窗口在屏幕外预画，不挂交互
+                let resp = open.then(|| ui.interact(row_rect, id, egui::Sense::click()));
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
                     painter.rect_filled(row_rect, egui::CornerRadius::same(8), palette.surface_soft);
                     // 悬停高亮要跟手，别等父窗口的心跳
                     ui.ctx().request_repaint();
@@ -450,7 +462,7 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
                     );
                 }
 
-                if resp.clicked() {
+                if resp.as_ref().is_some_and(|r| r.clicked()) {
                     action = Some(item.action);
                 }
             }
