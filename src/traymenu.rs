@@ -26,11 +26,10 @@
 //!
 //! ## 其他踩过的坑
 //!
-//! - 窗口先以「隐藏」建出来，画完第一帧才 `Visible(true)`，否则会先闪一个没内容的空窗；
-//! - 窗口跟卡片一样大，不留投影（用户不要），圆角靠透明合成裁出来；
-//! - 透明窗口在建出来、内容还没画的那一瞬间会露一下没合成好的底，
-//!   所以第一帧先按 2x2 建窗，画完再撑到实际大小；
-//! - 让 DWM 把窗口本身按圆角裁（Win11），系统投影就会跟着圆角走；
+//! - 窗口跟卡片一样大，不留投影（用户不要）；
+//! - 圆角靠 SetWindowRgn 给窗口设圆角外形，不依赖透明通道，也不依赖系统版本；
+//! - 窗口从建出来到画完第一帧之间是空的（有时还露一下边框 / 标题栏），
+//!   所以每次打开都先把窗口摆到屏幕外，画完下一帧再挪到鼠标旁边；
 //! - 焦点丢失不一定触发（点桌面时系统未必把焦点给你），所以另用 Win32 轮询鼠标键兜底。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -43,9 +42,10 @@ use crate::theme::gh;
 
 /// 卡片宽度（points）
 const CARD_W: f32 = 226.0;
-/// 首帧先建一个这个尺寸的窗口：内容还没画出来之前，透明窗口在 Windows 上
-/// 会先露一下没合成好的底（有时还带着系统投影），露一个 2x2 的点比露一整块强
-const COLD_SIZE: f32 = 2.0;
+/// 每次打开时先把窗口摆到屏幕外，等它画完再挪到鼠标旁边。
+/// 这样「窗口已创建但还没画过」的那一瞬间永远不会被看到
+/// （右键时偶然一闪的大空窗就是它）。
+const OFFSCREEN: f32 = -16000.0;
 /// 顶栏行高
 const HEADER: f32 = 30.0;
 /// 一级项行高
@@ -94,8 +94,10 @@ struct Shared {
     open: bool,
     /// 拿到过一次焦点之后，失焦就当点了外面
     focused_once: bool,
-    /// 内容画出来过没有：没画之前窗口保持 COLD_SIZE，画完再撑到实际大小
+    /// 内容画出来过没有：没画之前窗口在屏幕外，画完才把它挪到位
     painted: bool,
+    /// 卡片该出现在哪（points）。窗口建在屏幕外，画完第一帧照这个值挪过来
+    pos: egui::Pos2,
     /// 点中的动作，等主循环来取
     action: Option<TrayMenuAction>,
 }
@@ -122,6 +124,7 @@ impl Default for TrayMenu {
                 open: false,
                 focused_once: false,
                 painted: false,
+                pos: egui::Pos2::ZERO,
                 action: None,
             })),
             open: false,
@@ -217,12 +220,7 @@ impl TrayMenu {
         self.start_ticker(ctx);
 
         let card_h = rows_height(model);
-        // 冷启动那一帧先要个 2x2 的小窗，等它画完再撑开
-        let win_size = if painted {
-            egui::vec2(CARD_W, card_h)
-        } else {
-            egui::vec2(COLD_SIZE, COLD_SIZE)
-        };
+        let win_size = egui::vec2(CARD_W, card_h);
 
         // 卡片底边贴着鼠标（托盘在屏幕底部），顶到屏幕上沿就翻到鼠标下方
         let mut card = egui::pos2(self.anchor.x - ROW_PAD, self.anchor.y - card_h);
@@ -271,7 +269,16 @@ impl TrayMenu {
             // 建的时候藏着就永远等不到第一次绘制（窗口是透明的，没画之前也看不出东西）
             .with_visible(true)
             .with_inner_size([win_size.x, win_size.y])
-            .with_position(egui::pos2(card.x, card.y));
+            // 没画过就先摆屏幕外，画完下一帧再挪到位（挪的时候窗口里已经有内容了）
+            .with_position(if painted {
+                egui::pos2(card.x, card.y)
+            } else {
+                egui::pos2(OFFSCREEN, OFFSCREEN)
+            });
+
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.pos = card;
+        }
 
         let shared = self.shared.clone();
         ctx.show_viewport_deferred(viewport_id(), builder, move |ui, class| {
@@ -326,20 +333,22 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
     let card = ui.max_rect().expand(1.0);
     let painter = ui.painter().clone();
 
-    // 第一帧：内容已经进来了，把窗口从 2x2 撑开，并且关掉系统那圈方形投影
+    // 第一帧：内容已经在屏幕外画完了。把窗口外形按圆角裁一下，
+    // 再叫父窗口重跑一帧——那一帧会把窗口从屏幕外挪到鼠标旁边
     if !s.painted {
         s.painted = true;
         #[cfg(windows)]
-        win32::round_window_corners();
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
-            egui::vec2(CARD_W, rows_height(&model)),
-        ));
-        // 撑开之后要再画一遍，不然留着一帧被拉伸过的 2x2 内容
-        ui.ctx().request_repaint();
+        win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
+        // 窗口是在屏幕外建出来的，内容画好了才挪到鼠标旁边：
+        // 挪过去的那一帧窗口里已经有完整内容，所以看不到空白一闪
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::OuterPosition(s.pos));
+        ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    // 卡片底 + 1px 描边
-    painter.rect_filled(card, egui::CornerRadius::same(CORNER), palette.canvas);
+    // 圆角由窗口外形（SetWindowRgn）负责裁，所以底可以涂满：
+    // 涂满就不会在边上留半像素的缝，也不会出现圆角处发白/发黑
+    painter.rect_filled(card, egui::CornerRadius::ZERO, palette.canvas);
     painter.rect_stroke(
         card,
         egui::CornerRadius::same(CORNER),
@@ -542,14 +551,31 @@ mod win32 {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut c_void;
     }
 
-    #[link(name = "dwmapi")]
+    #[repr(C)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
     unsafe extern "system" {
-        fn DwmSetWindowAttribute(
-            hwnd: *mut c_void,
-            attr: u32,
-            value: *const c_void,
-            size: u32,
-        ) -> i32;
+        fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
+        fn SetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void, redraw: i32) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    unsafe extern "system" {
+        fn CreateRoundRectRgn(
+            left: i32,
+            top: i32,
+            right: i32,
+            bottom: i32,
+            ellipse_w: i32,
+            ellipse_h: i32,
+        ) -> *mut c_void;
+        fn DeleteObject(obj: *mut c_void) -> i32;
     }
 
     const VK_LBUTTON: i32 = 0x01;
@@ -562,30 +588,45 @@ mod win32 {
         pressed(VK_LBUTTON) || pressed(VK_RBUTTON) || pressed(VK_MBUTTON)
     }
 
-    /// 让窗口本身按圆角裁（Win11 起支持）。
+    /// 直接给窗口设一个圆角外形（SetWindowRgn）。
     ///
-    /// 之前用 DWMWA_NCRENDERING_POLICY 直接把非客户区渲染关掉，虽然也没影子了，
-    /// 但窗口边上会留一条黑边。改成只声明「圆角」：系统那圈投影会跟着圆角走，
-    /// 边也不会有残影。Win10 会忽略这个属性，退回方形（不会报错）。
-    pub fn round_window_corners() {
-        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
-        const DWMWCP_ROUND: i32 = 2;
-
+    /// 比透明通道靠谱：不依赖 GL 交换链有没有 alpha，也不依赖系统版本。
+    /// 圆角外面的像素会被窗口区域整个裁掉，桌面透出来；系统的窗口投影
+    /// 也跟着这个外形走，所以不会再有一圈方形阴影。
+    pub fn round_region(radius_px: i32) {
         let title: Vec<u16> = "SimpleLogin 菜单\0".encode_utf16().collect();
         // SAFETY: 标题是本进程自己设的 NUL 结尾宽字符串，只查自己的窗口
         let hwnd = unsafe { FindWindowW(core::ptr::null(), title.as_ptr()) };
         if hwnd.is_null() {
             return;
         }
-        let value = DWMWCP_ROUND;
-        // SAFETY: 传的是 4 字节的 i32 指针，长度也对得上
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_WINDOW_CORNER_PREFERENCE,
-                core::ptr::addr_of!(value).cast(),
-                4,
-            );
+
+        let mut rect = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        // SAFETY: rect 指向本栈上的 4 个 i32，符合 GetClientRect 的约定
+        if unsafe { GetClientRect(hwnd, &mut rect) } == 0 {
+            return;
+        }
+        let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        // CreateRoundRectRgn 的椭圆宽高是 2 倍半径，右下角要 +1 才是闭区间
+        let d = (radius_px * 2).max(1);
+        // SAFETY: 参数都是本栈整数，返回的是系统新区域句柄
+        let rgn = unsafe { CreateRoundRectRgn(0, 0, w + 1, h + 1, d, d) };
+        if rgn.is_null() {
+            return;
+        }
+        // SAFETY: SetWindowRgn 成功后区域归系统所有，只有失败才由我们释放
+        if unsafe { SetWindowRgn(hwnd, rgn, 0) } == 0 {
+            unsafe {
+                let _ = DeleteObject(rgn);
+            }
         }
     }
 
