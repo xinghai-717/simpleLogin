@@ -1171,10 +1171,7 @@ fn log_response(stage: u8, status: reqwest::StatusCode, text: &str) {
 fn dump_response(stage: u8, text: &str) -> Option<std::path::PathBuf> {
     // client 属于 lib crate，logger 模块只声明在 bin 里（`src/main.rs`），
     // 这里不能写 crate::logger，CI 上单独编译 lib 会直接报 E0433
-    let dir = directories::BaseDirs::new()?
-        .data_dir()
-        .join("SimpleLogin")
-        .join("logs");
+    let dir = crate::paths::data_dir().join("logs");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("login_stage{stage}.html"));
     let body = format!("<meta charset=\"utf-8\">\n{text}");

@@ -1,4 +1,3 @@
-use directories::BaseDirs;
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::PathBuf;
@@ -126,9 +125,8 @@ impl Write for MemoryWriter {
 
 /// 日志目录（Windows 上是 %APPDATA%\SimpleLogin\logs）
 pub fn log_dir() -> PathBuf {
-    BaseDirs::new()
-        .map(|d| d.data_dir().join("SimpleLogin").join("logs"))
-        .unwrap_or_else(|| PathBuf::from("logs"))
+    // 跟着数据目录走：便携模式下日志也落在软件目录里（issue #38）
+    simple_login::paths::data_dir().join("logs")
 }
 
 /// 每次启动生成一个新的日志文件名：`yy-mm-dd_HH-mm-ss_SimpleLogin.log`

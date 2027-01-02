@@ -190,11 +190,9 @@ impl LicenseState {
     }
 }
 
-/// 数据目录：`%APPDATA%\SimpleLogin`，和日志目录同级
+/// 数据目录：默认 `%APPDATA%\SimpleLogin`；便携模式下是软件所在目录（issue #38）
 pub fn data_dir() -> PathBuf {
-    directories::BaseDirs::new()
-        .map(|d| d.data_dir().join("SimpleLogin"))
-        .unwrap_or_else(|| PathBuf::from("."))
+    crate::paths::data_dir()
 }
 
 pub fn license_path() -> PathBuf {

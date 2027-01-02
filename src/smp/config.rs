@@ -120,10 +120,9 @@ impl Default for SmpConfig {
     }
 }
 
-/// 配置文件路径
+/// 配置文件路径：默认在项目配置目录，便携模式下在软件目录（issue #38）
 pub fn config_path() -> Option<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "SimpleLogin", "runtime")?;
-    Some(dirs.config_dir().join("smp.toml"))
+    crate::paths::config_path()
 }
 
 /// 读取配置

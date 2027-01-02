@@ -292,6 +292,59 @@ impl SettingsPage {
             }
         }
 
+        // --- 便携模式（#38）：配置放软件目录还是系统 AppData ---
+        let mut want_portable = simple_login::paths::portable();
+        let portable_resp = ui
+            .checkbox(
+                &mut want_portable,
+                "配置文件存储在软件目录（便携模式）",
+            )
+            .on_hover_text(format!(
+                "勾上后授权、管理员账户、缓存、日志和 smp.toml 都会搬到软件所在目录，\
+                 不再往系统数据目录写入；拷走整个文件夹即可在别的电脑上直接用。\n\
+                 当前数据目录：{}\n便携目录：{}",
+                simple_login::paths::data_dir().display(),
+                simple_login::paths::app_dir().display()
+            ));
+        if portable_resp.changed() {
+            match simple_login::paths::set_portable(want_portable) {
+                Ok(moved) => {
+                    let what = if moved.is_empty() {
+                        "没有需要搬迁的文件".to_string()
+                    } else {
+                        format!("已搬迁 {}", moved.join("、"))
+                    };
+                    toast_manager.push(
+                        ToastLevel::Success,
+                        if want_portable {
+                            format!("已开启便携模式：{what}，重启软件后生效")
+                        } else {
+                            format!("已关闭便携模式：{what}，重启软件后生效")
+                        },
+                    );
+                }
+                Err(e) => {
+                    error!("切换便携模式失败: {}", e);
+                    toast_manager.push(
+                        ToastLevel::Error,
+                        if want_portable {
+                            "无法写入软件所在目录（可能装在 Program Files 等只读位置），便携模式未开启"
+                        } else {
+                            "切换失败，配置仍留在原位置"
+                        },
+                    );
+                }
+            }
+        }
+        ui.label(
+            egui::RichText::new(format!(
+                "当前数据目录：{}",
+                simple_login::paths::data_dir().display()
+            ))
+            .small()
+            .weak(),
+        );
+
         if ui.checkbox(&mut self.autostart_enabled, "开机时自动打开").changed() {
             let result = if self.autostart_enabled {
                 autostart::enable_autostart()
