@@ -98,6 +98,8 @@ struct Shared {
     corner_done: bool,
     /// 这一次打开之后窗口挪到鼠标旁边了没有
     moved: bool,
+    /// 打开后已经记了几条几何日志（临时诊断用）
+    diag: u8,
     /// 卡片该出现在哪（points）。窗口一直建在屏幕外，打开时照这个值挪过来
     pos: egui::Pos2,
     /// 点中的动作，等主循环来取
@@ -127,6 +129,7 @@ impl Default for TrayMenu {
                 focused_once: false,
                 corner_done: false,
                 moved: false,
+                diag: 0,
                 pos: egui::Pos2::ZERO,
                 action: None,
             })),
@@ -152,6 +155,7 @@ impl TrayMenu {
             shared.open = true;
             shared.focused_once = false;
             shared.moved = false;
+            shared.diag = 0;
             shared.action = None;
         }
     }
@@ -168,6 +172,15 @@ impl TrayMenu {
         }
         // 窗口不销毁、也不隐藏，只挪回屏幕外：下次右键直接挪过来就是画好的菜单，
         // 不用再等一个新窗口从零开始建 GL 交换链（那一步正是偶尔闪一下的来源）
+        #[cfg(windows)]
+        {
+            let ppp = ctx.pixels_per_point();
+            win32::move_window(
+                (OFFSCREEN * ppp).round() as i32,
+                (OFFSCREEN * ppp).round() as i32,
+            );
+        }
+        #[cfg(not(windows))]
         ctx.send_viewport_cmd_to(
             viewport_id(),
             egui::ViewportCommand::OuterPosition(egui::pos2(OFFSCREEN, OFFSCREEN)),
@@ -249,6 +262,11 @@ impl TrayMenu {
         #[cfg(windows)]
         {
             if self.open {
+                // 菜单不抢焦点，键盘事件在 egui 那边收不到，Esc 只能问 Win32
+                if win32::escape_down() {
+                    self.close(ctx);
+                    return None;
+                }
                 let down = win32::button_down();
                 if down && !self.button_down {
                     let inside = win32::cursor_pos().is_some_and(|(cx, cy)| {
@@ -282,7 +300,8 @@ impl TrayMenu {
             .with_always_on_top()
             // 托盘菜单不该在任务栏留条目
             .with_taskbar(false)
-            // 建的时候不抢焦点（平时是摆在屏幕外待命的），要焦点由命令来要
+            // 全程不抢焦点：一激活系统就会把整窗重画一遍（那就是"菜单闪一下"），
+            // 菜单要的是「点得到、按 Esc 能关」，这两样都不需要焦点（Esc 问 Win32）
             .with_active(false)
             // 必须建出来就 visible：deferred 子窗口自己那个 pass 只在「可见」时才跑，
             // 建的时候藏着就永远等不到绘制
@@ -360,14 +379,36 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
         win32::round_region((CORNER as f32 * ui.ctx().pixels_per_point()).round() as i32);
     }
 
+    if open && s.diag < 2 {
+        s.diag += 1;
+        tracing::info!(
+            "[诊断] 菜单打开第 {} 帧: 窗口内 {:.0}x{:.0}pt ppp={:.2} 焦点={:?}",
+            s.diag,
+            ui.max_rect().width(),
+            ui.max_rect().height(),
+            ui.ctx().pixels_per_point(),
+            ui.input(|i| i.viewport().focused)
+        );
+    }
+
     // 打开的这一帧：窗口里本来就画着完整的菜单（平时在屏幕外也是这么画的），
     // 所以只需要把它挪到鼠标旁边、要一下焦点，中间没有任何"先亮一个空框"的窗口期
     if open && !s.moved {
         s.moved = true;
+        let ppp = ui.ctx().pixels_per_point();
         tracing::info!("菜单窗挪到 ({:.0},{:.0})", s.pos.x, s.pos.y);
+        // 位置用 SetWindowPos 自己挪（SWP_NOREDRAW）：窗口里画好的内容原样搬过去，
+        // 不让系统先擦一格空白再等下一帧，也不激活窗口（激活会让系统整窗重画一次）
+        #[cfg(windows)]
+        win32::move_window(
+            (s.pos.x * ppp).round() as i32,
+            (s.pos.y * ppp).round() as i32,
+        );
+        #[cfg(not(windows))]
         ui.ctx()
             .send_viewport_cmd(egui::ViewportCommand::OuterPosition(s.pos));
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+        // 挪完立刻按新位置再交一帧
+        ui.ctx().request_repaint_of(viewport_id());
         ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
     }
 
@@ -589,6 +630,15 @@ mod win32 {
     unsafe extern "system" {
         fn GetClientRect(hwnd: *mut c_void, rect: *mut Rect) -> i32;
         fn SetWindowRgn(hwnd: *mut c_void, rgn: *mut c_void, redraw: i32) -> i32;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
     }
 
     #[link(name = "gdi32")]
@@ -604,9 +654,45 @@ mod win32 {
         fn DeleteObject(obj: *mut c_void) -> i32;
     }
 
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    /// 挪窗口时别让系统把客户区标脏重画：一标脏，就会先擦成一格空白、
+    /// 等下一帧 GL 再交上来，"菜单闪一下"就是这么来的
+    const SWP_NOREDRAW: u32 = 0x0008;
+
     const VK_LBUTTON: i32 = 0x01;
     const VK_RBUTTON: i32 = 0x02;
     const VK_MBUTTON: i32 = 0x04;
+    const VK_ESCAPE: i32 = 0x1b;
+
+    /// Esc 按着没有（菜单不抢焦点，键盘只能这么问）
+    pub fn escape_down() -> bool {
+        // SAFETY: 无参数查询按键状态
+        unsafe { (GetAsyncKeyState(VK_ESCAPE) as u16) & 0x8000 != 0 }
+    }
+
+    /// 把菜单窗口挪到指定物理像素位置（不重绘、不激活、不动 z 序）
+    pub fn move_window(x_px: i32, y_px: i32) {
+        let title: Vec<u16> = "SimpleLogin 菜单\0".encode_utf16().collect();
+        // SAFETY: 标题是 NUL 结尾宽字符串，只找本进程自己的窗口
+        let hwnd = unsafe { FindWindowW(core::ptr::null(), title.as_ptr()) };
+        if hwnd.is_null() {
+            return;
+        }
+        // SAFETY: hwnd 是本进程菜单窗口，参数是普通窗口位置设置
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                core::ptr::null_mut(),
+                x_px,
+                y_px,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
+            );
+        }
+    }
 
     /// 左键 / 右键 / 中键有没有按着
     pub fn button_down() -> bool {
