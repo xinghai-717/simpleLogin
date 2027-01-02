@@ -53,6 +53,10 @@ pub struct SmpConfig {
     /// 不通再回落到云端；留空表示只用云端。
     #[serde(default = "default_lan_update_url")]
     pub lan_update_url: String,
+    /// 绕过验证码：勾上就直接提交登录，不再等用户看图填码（issue #40）。
+    /// 只有导入 L3-Owner 授权后才允许改，默认关。
+    #[serde(default)]
+    pub bypass_captcha: Option<bool>,
     /// 用户选择的运行模式：Some(true)=调试，Some(false)=发布，None=按构建类型默认。
     /// release 包里要真正生效还需要有效的调试授权，改了配置也没用。
     #[serde(default)]
@@ -108,6 +112,7 @@ impl Default for SmpConfig {
             auto_update: true,
             update_interval_minutes: DEFAULT_UPDATE_INTERVAL_MINUTES,
             lan_update_url: default_lan_update_url(),
+            bypass_captcha: None,
             debug_mode: None,
             read_notices: Vec::new(),
             notice_popup: true,

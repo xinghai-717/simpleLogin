@@ -572,6 +572,8 @@ pub struct LoginParams {
     pub auth_cache: Option<HashMap<String, String>>,
     /// 手填的默认认证地址（smp.toml 的 auth_url），优先于内嵌常量
     pub default_auth_url: Option<String>,
+    /// 绕过验证码：门户要验证码也直接提交（不带 validcode），不等用户填（issue #40）
+    pub bypass_captcha: bool,
 }
 
 /// 按响应头 / 内容猜测字符集解码。
@@ -1395,10 +1397,14 @@ pub fn do_login(client: &Client, params: LoginParams) -> LoginResult {
         Err(r) => return r,
     };
 
-    if prepared.needs_captcha {
+    // 勾了「绕过验证码」就不在这儿停：直接把请求发出去，让门户自己判（issue #40）
+    if prepared.needs_captcha && !params.bypass_captcha {
         return LoginResult::CaptchaRequired {
             message: "门户要求输入验证码，已停止自动登录，请手动完成一次登录".to_string(),
         };
+    }
+    if prepared.needs_captcha {
+        tracing::info!("已启用「绕过验证码」，本次登录不带 validcode 直接提交");
     }
 
     let first = submit_login(client, &prepared, &params.password, params.secret_format, None);

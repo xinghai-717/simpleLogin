@@ -233,7 +233,10 @@ impl HomePage {
                     portal_origin: smp_config.portal_origin.clone(),
                     auth_cache: smp_config.auth_cache.clone(),
                     default_auth_url: smp_config.auth_url.clone(),
+                    bypass_captcha: smp_config.bypass_captcha.unwrap_or(false),
                 };
+                // 勾了绕过验证码就不弹输入框，直接提交（issue #40）
+                let bypass_captcha = params.bypass_captcha;
 
                 // 克隆配置 (do_logout 需要)
                 let config_clone = smp_config.clone();
@@ -248,7 +251,7 @@ impl HomePage {
                             // 登录拆两步：先备好表单（顺带把验证码图片拿回来），
                             // 门户要验证码就交给主线程弹窗，否则直接提交
                             match prepare_login(&client_clone, &params) {
-                                Ok(prepared) if prepared.needs_captcha => {
+                                Ok(prepared) if prepared.needs_captcha && !bypass_captcha => {
                                     NetOpResult::NeedCaptcha(Box::new(prepared))
                                 }
                                 Ok(prepared) => NetOpResult::Login(submit_login(

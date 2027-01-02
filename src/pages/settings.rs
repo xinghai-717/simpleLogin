@@ -46,6 +46,7 @@ impl ExpandAnim {
 /// 免得在闭包里同时借用 self 和配置
 enum AdvancedAction {
     ToggleDebug(bool),
+    ToggleBypassCaptcha(bool),
     ImportFile(PathBuf),
     ImportText(String),
     RemoveLicense,
@@ -432,7 +433,10 @@ impl SettingsPage {
         // 注册管理员账户的门槛是 L2-Admin，L3-Owner 自然也算（#27）
         let can_register = matches!(
             &self.license,
-            LicenseState::Valid(c) if matches!(c.level(), Level::L2Admin | Level::L3Owner)
+            LicenseState::Valid(c) if matches!(
+                c.level(),
+                Level::L2Admin | Level::L2_5IssueAdmin | Level::L3Owner
+            )
         );
 
         // 注册入口一直留着，注册过账户也还在（#26）：老师之间各自开号，不用共用密码
@@ -502,6 +506,10 @@ impl SettingsPage {
                     }
                     Some(Level::L2Admin) => format!(
                         "当前管理员:授权登录（L2-Admin，闲置 {} 秒后重新锁定）",
+                        admin.timeout_secs
+                    ),
+                    Some(Level::L2_5IssueAdmin) => format!(
+                        "当前管理员:授权登录（L2.5-IssueAdmin，闲置 {} 秒后重新锁定）",
                         admin.timeout_secs
                     ),
                     _ => "当前管理员:授权登录（仅本次会话有效）".to_string(),
@@ -809,6 +817,30 @@ impl SettingsPage {
                 .weak(),
         );
 
+        // 绕过验证码（issue #40）：勾上就直接发登录请求，不再等用户看图填码。
+        // 权限跟调试模式一样只给 L3-Owner；没导入 L3 授权时是灰的、点不动，默认不勾
+        let mut want_bypass = smp_config.bypass_captcha.unwrap_or(false);
+        let bypass = ui
+            .add_enabled(
+                can_switch && is_l3,
+                egui::Checkbox::new(&mut want_bypass, "绕过验证码"),
+            )
+            .on_hover_text(if is_l3 {
+                "勾上后不管门户要不要验证码都直接提交登录请求；取消勾选恢复正常的验证码流程"
+            } else {
+                "绕过验证码需要 L3-Owner 授权才能修改"
+            });
+        if bypass.changed() {
+            action = Some(AdvancedAction::ToggleBypassCaptcha(want_bypass));
+        }
+        if !is_l3 {
+            ui.label(
+                egui::RichText::new("绕过验证码需要 L3-Owner 授权才能修改")
+                    .small()
+                    .weak(),
+            );
+        }
+
         // 调试模式的开与关都只给 L3-Owner：L2/L1 连勾选框都不给碰
         let can_toggle_debug = can_switch && is_l3;
         let toggle = ui
@@ -1004,6 +1036,38 @@ impl SettingsPage {
                         ToastLevel::Error,
                         "没有有效的调试授权，无法开启调试模式",
                     );
+                }
+            }
+            Some(AdvancedAction::ToggleBypassCaptcha(on)) => {
+                let is_l3 =
+                    matches!(&self.license, LicenseState::Valid(c) if c.level() == Level::L3Owner);
+                if !is_l3 {
+                    toast_manager.push(
+                        ToastLevel::Error,
+                        "绕过验证码需要 L3-Owner 授权才能修改",
+                    );
+                } else {
+                    smp_config.bypass_captcha = Some(on);
+                    match save_config(smp_config) {
+                        Ok(_) => {
+                            tracing::info!(
+                                "绕过验证码已{}",
+                                if on { "开启" } else { "关闭" }
+                            );
+                            toast_manager.push(
+                                ToastLevel::Success,
+                                if on {
+                                    "已开启：之后不再弹验证码，直接提交登录"
+                                } else {
+                                    "已关闭：恢复正常的验证码流程"
+                                },
+                            );
+                        }
+                        Err(e) => {
+                            error!("保存绕过验证码设置失败: {}", e);
+                            toast_manager.push(ToastLevel::Error, "保存设置失败");
+                        }
+                    }
                 }
             }
             Some(AdvancedAction::ImportFile(path)) => match std::fs::read_to_string(&path) {

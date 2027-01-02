@@ -26,17 +26,25 @@ pub enum Level {
     L1User,
     /// 老师或其他高级人员
     L2Admin,
+    /// 宣传者：能签发 L2 证书，但自身权限与 L2 完全一致（issue #39）
+    L2_5IssueAdmin,
     /// 仅维护者本人
     L3Owner,
 }
 
 impl Level {
-    pub const ALL: [Level; 3] = [Level::L1User, Level::L2Admin, Level::L3Owner];
+    pub const ALL: [Level; 4] = [
+        Level::L1User,
+        Level::L2Admin,
+        Level::L2_5IssueAdmin,
+        Level::L3Owner,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
             Level::L1User => "L1-User",
             Level::L2Admin => "L2-Admin",
+            Level::L2_5IssueAdmin => "L2.5-IssueAdmin",
             Level::L3Owner => "L3-Owner",
         }
     }
@@ -45,6 +53,7 @@ impl Level {
         match self {
             Level::L1User => "学生",
             Level::L2Admin => "老师或其他高级人员",
+            Level::L2_5IssueAdmin => "宣传者（可签发 L2，权限同 L2）",
             Level::L3Owner => "仅维护者",
         }
     }
@@ -55,6 +64,8 @@ impl Level {
         let key = key.split(['-', '_', ' ']).next().unwrap_or_default();
         match key {
             "l1" | "l1user" | "user" => Some(Level::L1User),
+            // L2.5 要排在 l2 之前判：分段后是 "l2.5"，不会跟 "l2" 撞
+            "l2.5" | "l2.5issueadmin" | "l25" | "l25issueadmin" => Some(Level::L2_5IssueAdmin),
             "l2" | "l2admin" | "admin" => Some(Level::L2Admin),
             "l3" | "l3owner" | "owner" => Some(Level::L3Owner),
             _ => None,

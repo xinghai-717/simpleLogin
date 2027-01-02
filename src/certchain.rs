@@ -31,9 +31,16 @@ const ROOT_KEYS: &[(&str, &str)] = &[(
 
 /// 签发关系：某一级允许签发哪些下级
 const CHILDREN_ROOT: &[CertLevel] = &[CertLevel::Top];
-const CHILDREN_TOP: &[CertLevel] = &[CertLevel::L3, CertLevel::L2, CertLevel::L1];
+const CHILDREN_TOP: &[CertLevel] = &[
+    CertLevel::L3,
+    CertLevel::L2_5,
+    CertLevel::L2,
+    CertLevel::L1,
+];
 /// L3 可以逐级发 L2，也可以直接发 L1
-const CHILDREN_L3: &[CertLevel] = &[CertLevel::L2, CertLevel::L1];
+const CHILDREN_L3: &[CertLevel] = &[CertLevel::L2_5, CertLevel::L2, CertLevel::L1];
+/// L2.5 就是「能签发 L2 的 L2」（issue #39）：能发 L2，也能照 L2 的老规矩发 L1
+const CHILDREN_L2_5: &[CertLevel] = &[CertLevel::L2, CertLevel::L1];
 const CHILDREN_L2: &[CertLevel] = &[CertLevel::L1];
 const CHILDREN_NONE: &[CertLevel] = &[];
 
@@ -43,6 +50,8 @@ pub enum CertLevel {
     Root,
     Top,
     L3,
+    /// 宣传者：可签发 L2，其余与 L2 相同（issue #39）
+    L2_5,
     L2,
     L1,
 }
@@ -53,6 +62,7 @@ impl CertLevel {
             "ROOT" => Some(CertLevel::Root),
             "TOP" => Some(CertLevel::Top),
             "L3" | "L3-OWNER" => Some(CertLevel::L3),
+            "L2.5" | "L2.5-ISSUEADMIN" | "L25" => Some(CertLevel::L2_5),
             "L2" | "L2-ADMIN" => Some(CertLevel::L2),
             "L1" | "L1-USER" => Some(CertLevel::L1),
             _ => None,
@@ -64,6 +74,7 @@ impl CertLevel {
             CertLevel::Root => "根证书",
             CertLevel::Top => "顶级证书",
             CertLevel::L3 => "L3-Owner",
+            CertLevel::L2_5 => "L2.5-IssueAdmin",
             CertLevel::L2 => "L2-Admin",
             CertLevel::L1 => "L1-User",
         }
@@ -75,6 +86,7 @@ impl CertLevel {
             CertLevel::Root => CHILDREN_ROOT,
             CertLevel::Top => CHILDREN_TOP,
             CertLevel::L3 => CHILDREN_L3,
+            CertLevel::L2_5 => CHILDREN_L2_5,
             CertLevel::L2 => CHILDREN_L2,
             CertLevel::L1 => CHILDREN_NONE,
         }
@@ -84,6 +96,7 @@ impl CertLevel {
     pub fn license_level(self) -> Option<crate::license::Level> {
         match self {
             CertLevel::L3 => Some(crate::license::Level::L3Owner),
+            CertLevel::L2_5 => Some(crate::license::Level::L2_5IssueAdmin),
             CertLevel::L2 => Some(crate::license::Level::L2Admin),
             CertLevel::L1 => Some(crate::license::Level::L1User),
             _ => None,

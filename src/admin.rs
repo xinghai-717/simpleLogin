@@ -950,6 +950,27 @@ impl AdminState {
                         format!("已用 L2-Admin 授权登录（{}）", claims.licensee),
                     );
                 }
+                // L2.5 只是多了一条「能签发 L2」的权利，登录权限跟 L2 一模一样（issue #39）
+                Level::L2_5IssueAdmin => {
+                    let user = format!("授权:{}", claims.licensee);
+                    self.unlock_for_timeout(&user);
+                    self.session_from_license = true;
+                    self.license_session_level = Some(Level::L2_5IssueAdmin);
+                    self.license_login_note = Some(format!(
+                        "本次登录由 L2.5-IssueAdmin 授权（{}）解锁，闲置 {} 秒后会重新锁定",
+                        claims.licensee, self.timeout_secs
+                    ));
+                    self.login.clear();
+                    self.overlay = None;
+                    tracing::info!(
+                        "使用 L2.5-IssueAdmin 授权登录管理员（仅本次会话有效），被授权人 {}",
+                        claims.licensee
+                    );
+                    toast.push(
+                        crate::widgets::ToastLevel::Success,
+                        format!("已用 L2.5-IssueAdmin 授权登录（{}）", claims.licensee),
+                    );
+                }
                 Level::L1User => {
                     tracing::warn!("L1-User 授权不足以登录管理员");
                     toast.push(crate::widgets::ToastLevel::Error, "授权等级低,登录失败");

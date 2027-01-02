@@ -124,6 +124,7 @@ impl AutoLoginManager {
                         portal_origin: config.portal_origin.clone(),
                         auth_cache: config.auth_cache.clone(),
                         default_auth_url: config.auth_url.clone(),
+                        bypass_captcha: config.bypass_captcha.unwrap_or(false),
                     };
                     let (tx, rx) = channel();
                     self.result_rx = Some(rx);

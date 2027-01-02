@@ -248,7 +248,7 @@ class ChainWindow(QWidget):
 
         card = ui_theme.Card(
             "签发下级证书",
-            "只能签比自己低一级：顶级→L3/L2/L1，L3→L2/L1，L2→L1。",
+            "只能签比自己低一级：顶级→L3/L2.5/L2/L1，L3→L2.5/L2/L1，L2.5→L2/L1，L2→L1。",
         )
         form = self.new_form()
 
@@ -294,7 +294,8 @@ class ChainWindow(QWidget):
         self.copy_hwid_button = QPushButton(f"复制 HWID（{cc.local_hwid()}）")
         self.copy_hwid_button.setToolTip(
             "复制本机 HWID 到剪贴板。\n"
-            "L3 签发 L2 时，这台电脑的 HWID 必须在云端 cert/hwid.json 白名单里，"
+            "L3 签发 L2 时，这台电脑的 HWID 必须在云端 cert/hwid.json 白名单里"
+            "（L2.5 签 L2 不需要白名单），"
             "否则会提示「请在授权的电脑上签发」。"
         )
         self.copy_hwid_button.clicked.connect(self.do_copy_hwid)
@@ -344,7 +345,7 @@ class ChainWindow(QWidget):
 
         allowed = cc.CHILDREN.get(leaf["level"], set())
         self.issue_level.clear()
-        order = ["TOP", "L3", "L2", "L1"]
+        order = ["TOP", "L3", "L2.5", "L2", "L1"]
         for level in order:
             if level in allowed:
                 self.issue_level.addItem(cc.LEVEL_LABEL[level], level)

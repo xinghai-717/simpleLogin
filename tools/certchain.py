@@ -4,8 +4,9 @@
 取代原来的单密钥授权：每张证书自己带一对公钥/私钥，签名用「上一级证书的公钥」
 验证，于是整条链可以离线溯源到根证书。四级签发关系：
 
-    根证书(ROOT) ──> 顶级证书(TOP) ──> L3/L2/L1
-                     L3 ──> L2/L1
+    根证书(ROOT) ──> 顶级证书(TOP) ──> L3/L2.5/L2/L1
+                     L3 ──> L2.5/L2/L1
+                     L2.5 ──> L2/L1
                      L2 ──> L1
 
 同一级、以及「往上一级」签发一律拒绝。L3 可以把 L1 直接发出去，
@@ -95,6 +96,7 @@ LEVEL_LABEL = {
     "ROOT": "根证书",
     "TOP": "顶级证书",
     "L3": "L3-Owner",
+    "L2.5": "L2.5-IssueAdmin",
     "L2": "L2-Admin",
     "L1": "L1-User",
 }
@@ -102,9 +104,11 @@ LEVEL_LABEL = {
 # 某一级允许签发哪些下级
 CHILDREN = {
     "ROOT": {"TOP"},
-    "TOP": {"L3", "L2", "L1"},
+    "TOP": {"L3", "L2.5", "L2", "L1"},
     # L3 既能逐级发 L2，也能直接给普通用户发 L1
-    "L3": {"L2", "L1"},
+    "L3": {"L2.5", "L2", "L1"},
+    # L2.5 = 能签发 L2 的 L2（#39）：签发权按设计下放，所以不查 HWID 白名单
+    "L2.5": {"L2", "L1"},
     "L2": {"L1"},
     "L1": set(),
 }
@@ -116,6 +120,9 @@ LEVEL_ALIASES = {
     "顶级": "TOP",
     "L3": "L3",
     "L3-OWNER": "L3",
+    "L2.5": "L2.5",
+    "L2.5-ISSUEADMIN": "L2.5",
+    "L25": "L2.5",
     "L2": "L2",
     "L2-ADMIN": "L2",
     "L1": "L1",
@@ -540,7 +547,7 @@ def parse_level_arg(text: str) -> str:
     head = key.split("-")[0]
     if head in LEVEL_ALIASES:
         return LEVEL_ALIASES[head]
-    raise SystemExit(f"--level 只认 root / top / l3 / l2 / l1，收到 {text}")
+    raise SystemExit(f"--level 只认 root / top / l3 / l2.5 / l2 / l1，收到 {text}")
 
 
 def base_payload(level: str, subject: str, issuer: str, pubkey: str,
