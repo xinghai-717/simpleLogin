@@ -638,10 +638,6 @@ impl eframe::App for MyApp {
         // 否则点了「显示主界面 / 退出」一点反应都没有
         crate::tray::pump_gtk_events();
 
-        // 窗口探针：12ms 采样本进程可见窗口 + 前台窗口，一变就写日志。
-        // 「右键托盘时闪一下的大空窗」这类问题只能靠它抓现行
-        crate::winwatch::start_trace();
-
         // 单实例：另一个进程请求把本窗口激活（用户又双击了一次图标）
         if self.single_instance.take_activation_request() {
             self.show_main_window(ctx);
