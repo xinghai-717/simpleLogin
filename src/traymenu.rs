@@ -30,7 +30,7 @@
 //! - 窗口跟卡片一样大，不留投影（用户不要），圆角靠透明合成裁出来；
 //! - 透明窗口在建出来、内容还没画的那一瞬间会露一下没合成好的底，
 //!   所以第一帧先按 2x2 建窗，画完再撑到实际大小；
-//! - 无边框窗口那圈系统投影是按窗口矩形画的，会把圆角切成方角，用 DWM 关掉；
+//! - 让 DWM 把窗口本身按圆角裁（Win11），系统投影就会跟着圆角走；
 //! - 焦点丢失不一定触发（点桌面时系统未必把焦点给你），所以另用 Win32 轮询鼠标键兜底。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -321,14 +321,16 @@ fn draw(ui: &mut egui::Ui, class: egui::ViewportClass, shared: &Arc<Mutex<Shared
 
     let model = s.model;
     let palette = gh::colors(ui.ctx());
-    let card = ui.max_rect();
+    // 往外扩 1px：窗口内尺寸取整后可能比画出来的卡片多半个像素，
+    // 留一条缝就会露出清屏色（透明就没事，没 alpha 时就是一条黑线）
+    let card = ui.max_rect().expand(1.0);
     let painter = ui.painter().clone();
 
     // 第一帧：内容已经进来了，把窗口从 2x2 撑开，并且关掉系统那圈方形投影
     if !s.painted {
         s.painted = true;
         #[cfg(windows)]
-        win32::kill_system_shadow();
+        win32::round_window_corners();
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(
             egui::vec2(CARD_W, rows_height(&model)),
         ));
@@ -560,13 +562,14 @@ mod win32 {
         pressed(VK_LBUTTON) || pressed(VK_RBUTTON) || pressed(VK_MBUTTON)
     }
 
-    /// 关掉系统给无边框窗口画的那圈投影。
+    /// 让窗口本身按圆角裁（Win11 起支持）。
     ///
-    /// 那圈影子是按窗口矩形（方形）画的，而我们只把卡片画成圆角，
-    /// 四个角上就会露出一圈方形阴影像「圆角没生效」。
-    pub fn kill_system_shadow() {
-        const DWMWA_NCRENDERING_POLICY: u32 = 2;
-        const DWMNCRP_DISABLED: i32 = 1;
+    /// 之前用 DWMWA_NCRENDERING_POLICY 直接把非客户区渲染关掉，虽然也没影子了，
+    /// 但窗口边上会留一条黑边。改成只声明「圆角」：系统那圈投影会跟着圆角走，
+    /// 边也不会有残影。Win10 会忽略这个属性，退回方形（不会报错）。
+    pub fn round_window_corners() {
+        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+        const DWMWCP_ROUND: i32 = 2;
 
         let title: Vec<u16> = "SimpleLogin 菜单\0".encode_utf16().collect();
         // SAFETY: 标题是本进程自己设的 NUL 结尾宽字符串，只查自己的窗口
@@ -574,12 +577,12 @@ mod win32 {
         if hwnd.is_null() {
             return;
         }
-        let value = DWMNCRP_DISABLED;
+        let value = DWMWCP_ROUND;
         // SAFETY: 传的是 4 字节的 i32 指针，长度也对得上
         unsafe {
             let _ = DwmSetWindowAttribute(
                 hwnd,
-                DWMWA_NCRENDERING_POLICY,
+                DWMWA_WINDOW_CORNER_PREFERENCE,
                 core::ptr::addr_of!(value).cast(),
                 4,
             );
