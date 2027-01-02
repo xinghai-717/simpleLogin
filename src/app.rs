@@ -951,6 +951,17 @@ impl eframe::App for MyApp {
             }
         }
 
+        // 菜单开着的时候主窗口必须一直藏着。Windows 上建子窗口 / 抢前台
+        // 有时会把主窗口顶出来闪一下（截图里那个带标题栏的大空窗就是它），
+        // 这里每帧按回去，真发生了也留条日志方便定位
+        if self.tray_menu.is_open() && !self.is_window_visible {
+            let shown = ctx.input(|i| i.viewport().visible).unwrap_or(false);
+            if shown {
+                tracing::warn!("托盘菜单打开时主窗口被顶了出来，重新隐藏");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+
         // 托盘右键菜单：自己画的浮层（#36）。它是 deferred viewport，
         // 开着的时候必须每帧注册一次，不注册 egui 就把那个窗口回收掉
         if self.tray_menu.is_open() {
