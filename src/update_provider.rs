@@ -281,7 +281,7 @@ impl ReleaseProvider for PclProvider {
         // 线上清单没有 sig，shipup 会回落静态端点，但包地址是同一个
         remember_release_from_body(&body);
 
-        manifest_from_json(&body)
+        manifest_from_json_for(&body, &self.url)
     }
 
     /// shipup 默认同时启用了 async 特性，trait 要求两套都实现。
@@ -319,7 +319,7 @@ impl ReleaseProvider for PclProvider {
 
             remember_release_from_body(&body);
 
-            manifest_from_json(&body)
+            manifest_from_json_for(&body, &self.url)
         })
     }
 }
@@ -635,7 +635,11 @@ fn read_raw_update(root: &serde_json::Value) -> shipup::Result<RawUpdate> {
 }
 
 /// 把清单翻译成 shipup 的 Manifest，并强制验签
-fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<Manifest> {
+fn manifest_from_json_with_key(
+    body: &str,
+    pubkey_b64: &str,
+    allow_unsigned: bool,
+) -> shipup::Result<Manifest> {
     let root: serde_json::Value = serde_json::from_str(body)
         .map_err(|e| shipup::UpdateError::ManifestParse(format!("更新清单不是合法 JSON: {e}")))?;
 
@@ -655,14 +659,20 @@ fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<M
     let raw = read_raw_update(&root)?;
 
     // 1. 必须有签名，且必须验得过。没签名一律拒绝，不给「降级放行」的口子
+    //    唯一的例外是「调试构建 + 回环清单源」：本地调试服务器造不出生产密钥的签名，
+    //    这个口子在 `manifest_from_json_for` 里按来源地址单独放开，发布构建永远走不到
     if raw.sig.is_empty() {
-        return Err(shipup::UpdateError::ManifestParse(
-            "更新清单缺少签名（sig），已拒绝本次更新".to_string(),
-        ));
+        if !allow_unsigned {
+            return Err(shipup::UpdateError::ManifestParse(
+                "更新清单缺少签名（sig），已拒绝本次更新".to_string(),
+            ));
+        }
+        tracing::info!("调试构建 + 本地调试服务器：清单没有 sig，跳过签名校验");
+    } else {
+        let payload = update_payload(&raw.version, &raw.sha256, raw.force, &raw.expires, raw.seq.unwrap_or(0));
+        verify_update_sig(&payload, &raw.sig, pubkey_b64)?;
+        tracing::info!("更新清单签名校验通过：{}", raw.version);
     }
-    let payload = update_payload(&raw.version, &raw.sha256, raw.force, &raw.expires, raw.seq.unwrap_or(0));
-    verify_update_sig(&payload, &raw.sig, pubkey_b64)?;
-    tracing::info!("更新清单签名校验通过：{}", raw.version);
 
     // 顺手存一份清单细节：自带的下载器后面直接用 url / sha256 / size 下载，
     // 不再让 shipup 自己发请求（它那条路在同一条链接上实测只有几百 KB/s）
@@ -745,7 +755,31 @@ fn manifest_from_json_with_key(body: &str, pubkey_b64: &str) -> shipup::Result<M
 
 /// 用内置公钥验签的入口
 fn manifest_from_json(body: &str) -> shipup::Result<Manifest> {
-    manifest_from_json_with_key(body, UPDATE_PUBKEY_B64)
+    manifest_from_json_with_key(body, UPDATE_PUBKEY_B64, false)
+}
+
+/// 某个清单源配不配「不验签」。
+///
+/// 只认这一种组合：调试构建 + 回环地址（`tools/local-update-server.py`）。
+/// 调试构建要能对着本地服务器看公告渲染和下载流程，而本地服务器手里没有
+/// 生产私钥、签不出能过的 sig；发布构建和任何非回环地址仍旧强制验签。
+fn allow_unsigned_source(url: &str, debug_build: bool) -> bool {
+    if !debug_build {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    matches!(parsed.host_str(), Some("localhost") | Some("127.0.0.1") | Some("[::1]") | Some("::1"))
+}
+
+/// 按清单来源解析：只有回环调试源允许无签名
+fn manifest_from_json_for(body: &str, source_url: &str) -> shipup::Result<Manifest> {
+    manifest_from_json_with_key(
+        body,
+        UPDATE_PUBKEY_B64,
+        allow_unsigned_source(source_url, cfg!(debug_assertions)),
+    )
 }
 
 /// JSON 里的值可能是字符串也可能是数字，统一转成文本
@@ -816,7 +850,7 @@ mod tests {
     fn 解析并验签完整清单() {
         let (sk, pk) = test_key();
         let body = sign_cli_body(&sk, "2.3.0", "abc123", "https://example.com/a.exe", false, "", 0);
-        let manifest = manifest_from_json_with_key(&body, &pk).expect("签名对就该能解析");
+        let manifest = manifest_from_json_with_key(&body, &pk, false).expect("签名对就该能解析");
         assert_eq!(manifest.version.to_string(), "2.3.0");
         assert_eq!(manifest.notes.as_deref(), Some("更新\n正文"));
         let pkg = manifest
@@ -830,7 +864,7 @@ mod tests {
     fn 版本号省略v前缀() {
         let (sk, pk) = test_key();
         let body = sign_cli_body(&sk, "v1.2.3", "x", "https://e/a.exe", false, "", 0);
-        let manifest = manifest_from_json_with_key(&body, &pk).expect("应该能解析");
+        let manifest = manifest_from_json_with_key(&body, &pk, false).expect("应该能解析");
         assert_eq!(manifest.version.to_string(), "1.2.3");
     }
 
@@ -838,14 +872,27 @@ mod tests {
     fn code_非零要报错() {
         let (_, pk) = test_key();
         let body = r#"{"code":1,"data":{}}"#;
-        assert!(manifest_from_json_with_key(body, &pk).is_err());
+        assert!(manifest_from_json_with_key(body, &pk, false).is_err());
+    }
+
+    #[test]
+    fn 只有回环调试源允许无签名() {
+        // 发布构建任何来源都不许跳过验签
+        assert!(!allow_unsigned_source("http://localhost:8080/simple_login", false));
+        // 调试构建也只认回环地址
+        assert!(allow_unsigned_source("http://localhost:8080/simple_login", true));
+        assert!(allow_unsigned_source("http://127.0.0.1:8080/simple_login", true));
+        assert!(allow_unsigned_source("http://[::1]:8080/simple_login", true));
+        assert!(!allow_unsigned_source("http://192.168.8.10:8080/simple_login", true));
+        assert!(!allow_unsigned_source("https://simplelogin.wrh6.qzz.io/simple_login", true));
+        assert!(!allow_unsigned_source("不是网址", true));
     }
 
     #[test]
     fn 缺签名必须拒绝() {
         let (_, pk) = test_key();
         let body = r#"{"code":0,"data":{"version":"1.2.3","sha256":"x","url":"https://e/a.exe"}}"#;
-        assert!(manifest_from_json_with_key(body, &pk).is_err());
+        assert!(manifest_from_json_with_key(body, &pk, false).is_err());
     }
 
     #[test]
@@ -854,18 +901,18 @@ mod tests {
         let good = sign_cli_body(&sk, "1.2.3", "aaaa", "https://e/a.exe", false, "", 0);
         // 把 sha256 改成攻击者的恶意包，签名还是原来那份
         let tampered = good.replace("\"sha256\":\"aaaa\"", "\"sha256\":\"deadbeef\"");
-        assert!(manifest_from_json_with_key(&tampered, &pk).is_err());
+        assert!(manifest_from_json_with_key(&tampered, &pk, false).is_err());
     }
 
     #[test]
     fn 强制更新字段可选() {
         let (sk, pk) = test_key();
         let plain = sign_cli_body(&sk, "1.2.3", "x", "https://e/a.exe", false, "", 0);
-        let plain = manifest_from_json_with_key(&plain, &pk).expect("应该能解析");
+        let plain = manifest_from_json_with_key(&plain, &pk, false).expect("应该能解析");
         assert!(!plain.force_update);
 
         let forced = sign_cli_body(&sk, "1.2.3", "x", "https://e/a.exe", true, "", 0);
-        let forced = manifest_from_json_with_key(&forced, &pk).expect("应该能解析");
+        let forced = manifest_from_json_with_key(&forced, &pk, false).expect("应该能解析");
         assert!(forced.force_update);
     }
 
@@ -873,7 +920,7 @@ mod tests {
     fn 过期清单要拒绝() {
         let (sk, pk) = test_key();
         let body = sign_cli_body(&sk, "9.9.9", "x", "https://e/a.exe", false, "2020-01-01T00:00:00Z", 0);
-        assert!(manifest_from_json_with_key(&body, &pk).is_err());
+        assert!(manifest_from_json_with_key(&body, &pk, false).is_err());
     }
 
     #[test]
@@ -887,10 +934,10 @@ mod tests {
         unsafe { std::env::set_var("SIMPLELOGIN_UPDATE_SEQ", &seq_file) };
 
         let newer = sign_cli_body(&sk, "2.0.0", "x", "https://e/a.exe", false, "", 5);
-        assert!(manifest_from_json_with_key(&newer, &pk).is_err(), "5 < 本地 10，应拒绝");
+        assert!(manifest_from_json_with_key(&newer, &pk, false).is_err(), "5 < 本地 10，应拒绝");
 
         let ok = sign_cli_body(&sk, "2.0.0", "x", "https://e/a.exe", false, "", 11);
-        assert!(manifest_from_json_with_key(&ok, &pk).is_ok(), "11 > 本地 10，应该放行");
+        assert!(manifest_from_json_with_key(&ok, &pk, false).is_ok(), "11 > 本地 10，应该放行");
 
         unsafe { std::env::remove_var("SIMPLELOGIN_UPDATE_SEQ") };
         let _ = std::fs::remove_file(&seq_file);

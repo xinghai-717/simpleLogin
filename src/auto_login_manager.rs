@@ -116,6 +116,13 @@ impl AutoLoginManager {
                     self.last_auto_login_attempt = Instant::now();
                     self.state = AutoLoginState::Reconnecting;
 
+                    // 门户把会话扫掉时客户端拿不到任何原因：状态探测只能看出「不在线」。
+                    // 最常见的两种是账号最大设备数上限和登录时长超时，日志里把话说明白，
+                    // 免得用户以为是软件自己掉线
+                    tracing::warn!(
+                        "被网关强制下线（未知原因）：大概率是到达账号最大设备数上限，或者登录时间超时，正在重新连接"
+                    );
+
                     let client_clone = client.clone();
                     let params = LoginParams {
                         username: username.to_string(),

@@ -19,6 +19,10 @@ debug 构建的更新地址写死在本机：
     python tools/local-update-server.py --builtin                     # 用内置示例公告
 
 只依赖标准库，Windows / macOS / Linux 都能直接跑。
+
+清单里没有生产密钥的 sig：客户端只在「调试构建 + 回环地址（localhost /
+127.0.0.1 / ::1）」这一种组合下放过验签，发布构建和非回环地址仍强制验签，
+所以这个服务器只能给本机的调试包用。
 """
 
 import argparse
